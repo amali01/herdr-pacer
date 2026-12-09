@@ -336,8 +336,8 @@ target/release/herdr-pacer setup
 
 The wrapper is a pass-through: **whatever already drew your status line keeps
 drawing it**, and the wrapper only reads the context percentage out of the
-payload on its way past. If nothing was there before, it prints a minimal
-`ctx N%` line of its own. `herdr-pacer claude-hook remove` puts the original
+payload on its way past. If nothing was there before, it prints nothing and
+no status line is shown. `herdr-pacer claude-hook remove` puts the original
 command back. An install from before the port — the shell scripts — is
 upgraded in place: `setup` rewraps the statusLine around the same inner command.
 

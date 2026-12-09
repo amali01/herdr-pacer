@@ -318,8 +318,8 @@ fn draw(pane: &str, agent: &str, s: &Settings, rows: &[usage::Row]) {
 /// Runs the statusLine command it wraps — whatever drew the line keeps
 /// drawing it — and reports the context percentage from the payload on its
 /// way past, with the 5h and weekly windows of the account the session runs
-/// on (its CLAUDE_CONFIG_DIR). With nothing to wrap it prints a minimal
-/// `ctx N%`.
+/// on (its CLAUDE_CONFIG_DIR). With nothing to wrap it prints nothing, so no
+/// status line is shown.
 pub fn statusline() -> i32 {
     let mut payload = String::new();
     let _ = std::io::stdin().read_to_string(&mut payload);
@@ -330,7 +330,6 @@ pub fn statusline() -> i32 {
     let account = usage::claude_account(&dir);
     let inner = std::env::var("HERDR_PACER_STATUSLINE").unwrap_or_default();
     let code = if inner.is_empty() {
-        println!("ctx {}%", pct.unwrap_or(0));
         0
     } else {
         let child = Command::new("sh").args(["-c", &inner]).stdin(Stdio::piped()).spawn();
@@ -579,7 +578,7 @@ fn hook(path: &std::path::Path, action: &str) -> Result<String, String> {
             Ok(format!(
                 "{verb} (backup: {})\n  statusLine still runs: {}",
                 saved.map_or("none".into(), |p| p.display().to_string()),
-                if inner_cmd.is_empty() { "<nothing; a minimal ctx line is printed>".to_string() } else { inner_cmd }
+                if inner_cmd.is_empty() { "<nothing; no status line is shown>".to_string() } else { inner_cmd }
             ))
         }
         "remove" => {
