@@ -236,7 +236,7 @@ result before you close the popup:
 | **Blocks** | Shade — how solid the fill is | `▒▒▒░` light · `▓▓▓░` medium · `███░` solid |
 | **Slants** | Size | `▰▰▰▱` — one size |
 
-The tab bar also offers **numbers**, the percentages alone. Every style draws the
+The tab bar and the sidebar also offer **numbers**, the percentages alone. Every style draws the
 empty part in a different shape from the filled one, so a bar still reads in the
 tab bar, where Herdr allows no color.
 

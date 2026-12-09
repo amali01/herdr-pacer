@@ -27,7 +27,8 @@ pub struct Settings {
     /// Sidebar: metrics shown under each agent, one row each or all on one.
     pub metrics: [bool; 3],
     pub one_line: bool,
-    pub sidebar_style: Style,
+    /// Sidebar: a style, None for the numbers alone.
+    pub sidebar_style: Option<Style>,
     pub sidebar_size: u8,
     /// Each Claude subagent its own pane, listed under its agent (tree.rs);
     /// off until asked for, since it opens a tab.
@@ -56,7 +57,7 @@ impl Default for Settings {
             dock_size: 2,
             metrics: [true, false, false],
             one_line: false,
-            sidebar_style: Style::Dots,
+            sidebar_style: Some(Style::Dots),
             sidebar_size: 2,
             subagent_panes: false,
             plain_account: false,
@@ -117,7 +118,10 @@ pub fn load() -> Settings {
         dock_size: size(&v["dock"], d.dock_size),
         metrics: flags(&v["sidebar"]["show"], METRICS.map(|m| m.0), d.metrics),
         one_line: v["sidebar"]["layout"] == "line",
-        sidebar_style: style(&v["sidebar"], d.sidebar_style),
+        sidebar_style: match v["sidebar"]["style"].as_str() {
+            Some("numbers") => None,
+            _ => Some(style(&v["sidebar"], Style::Dots)),
+        },
         sidebar_size: size(&v["sidebar"], d.sidebar_size),
         subagent_panes: v["sidebar"]["subagent_panes"] == true,
         plain_account: v["sidebar"]["account"] == "plain",
@@ -170,7 +174,7 @@ pub fn save(s: &Settings) {
         "sidebar": {
             "show": object(METRICS.map(|m| m.0), s.metrics),
             "layout": if s.one_line { "line" } else { "rows" },
-            "style": s.sidebar_style.name(),
+            "style": s.sidebar_style.map_or("numbers", Style::name),
             "size": s.sidebar_size,
             "subagent_panes": s.subagent_panes,
             "account": if s.plain_account { "plain" } else { "tiny" },
@@ -217,7 +221,7 @@ mod tests {
             dock_size: 3,
             metrics: [true, true, false],
             one_line: true,
-            sidebar_style: Style::Slants,
+            sidebar_style: Some(Style::Slants),
             subagent_panes: true,
             tab_agents: [true, false, true],
             tab_style: None,
@@ -232,7 +236,13 @@ mod tests {
         // what 0.8 saved: sizes as "dots", the tab bar's numbers as zero dots
         fs::write(path(), r#"{"sidebar": {"dots": 1}, "tabbar": {"dots": 0}}"#).unwrap();
         let old = load();
-        assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Style::Dots, 1, None));
+        assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Some(Style::Dots), 1, None));
+        fs::write(path(), r#"{"sidebar": {"style": "numbers"}}"#).unwrap();
+        assert_eq!(load().sidebar_style, None, "numbers: the percentages alone");
+        save(&load());
+        assert!(fs::read_to_string(path()).unwrap().contains(r#""style": "numbers""#), "saved back as numbers");
+        fs::write(path(), r#"{"sidebar": {"size": 2}}"#).unwrap();
+        assert_eq!(load().sidebar_style, Some(Style::Dots), "no style saved: dots");
         fs::write(path(), r#"{"sidebar": {"account": "bogus"}}"#).unwrap();
         assert!(!load().plain_account, "anything but plain is tiny");
         fs::write(path(), r#"{"order": ["claude", "nope", "claude"]}"#).unwrap();

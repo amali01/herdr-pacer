@@ -39,7 +39,7 @@ enum Setting {
     DockSize(u8),
     Metric(usize),
     OneLine(bool),
-    SidebarStyle(Style),
+    SidebarStyle(Option<Style>),
     SidebarSize(u8),
     SubagentPanes,
     TabAgent(usize),
@@ -88,6 +88,8 @@ fn items(s: &Settings) -> Vec<Item> {
     // the same columns as the other style rows, and the numbers alone last
     let mut tab_styles = style_options(|st| Setting::TabStyle(Some(st)));
     tab_styles.push((Setting::TabStyle(None), "numbers"));
+    let mut sidebar_styles = style_options(|st| Setting::SidebarStyle(Some(st)));
+    sidebar_styles.push((Setting::SidebarStyle(None), "numbers"));
     let agents = |to: fn(usize) -> Setting| s.order.iter().map(|&i| (to(i), AGENTS[i].1)).collect();
     vec![
         plain("Agents", agents(Setting::Agent)),
@@ -96,8 +98,8 @@ fn items(s: &Settings) -> Vec<Item> {
         size_item(Some(s.dock_style), s.dock_size, Setting::DockSize),
         plain("Show", vec![(Setting::Metric(0), "Context"), (Setting::Metric(1), "5h"), (Setting::Metric(2), "Weekly")]),
         plain("Layout", vec![(Setting::OneLine(false), "a row each"), (Setting::OneLine(true), "one line")]),
-        Item { label: "Style", kind: Kind::Styles, options: style_options(Setting::SidebarStyle) },
-        size_item(Some(s.sidebar_style), s.sidebar_size, Setting::SidebarSize),
+        Item { label: "Style", kind: Kind::Styles, options: sidebar_styles },
+        size_item(s.sidebar_style, s.sidebar_size, Setting::SidebarSize),
         plain("Subagents", vec![(Setting::SubagentPanes, "own panes")]),
         plain("Show", agents(Setting::TabAgent)),
         plain("Windows", vec![(Setting::TabWindow(0), "5h"), (Setting::TabWindow(1), "Weekly"), (Setting::TabWindow(2), "Monthly")]),
@@ -369,6 +371,8 @@ mod tests {
         assert!(!s.subagent_panes && apply(&s, Setting::SubagentPanes).subagent_panes, "off until asked for");
         assert!(apply(&s, Setting::TabAgent(2)).tab_agents[2]);
         assert_eq!(apply(&s, Setting::TabStyle(None)).tab_style, None);
+        assert_eq!(apply(&s, Setting::SidebarStyle(None)).sidebar_style, None);
+        assert!(matches!(items(&s)[6].options.last(), Some((Setting::SidebarStyle(None), "numbers"))), "numbers last");
         assert_eq!(apply(&s, Setting::Fixed), s);
     }
 
@@ -397,7 +401,7 @@ mod tests {
 
     #[test]
     fn clicks_land_on_what_is_drawn() {
-        let s = Settings { sidebar_style: Style::Slants, ..Settings::default() };
+        let s = Settings { sidebar_style: Some(Style::Slants), ..Settings::default() };
         let items = items(&s);
         let rows = visible(&render(&s, (0, 0)));
         // every option starts where hit() looks for it

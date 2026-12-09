@@ -44,6 +44,7 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, wid
     // just the numbers for three — glued to the metric before with a braille
     // blank, which Herdr does not trim the way it trims a space
     let cells = match (s.one_line, shown) {
+        _ if s.sidebar_style.is_none() => 0,
         (false, _) | (true, 0..=1) => rows_cells,
         (true, 2) => 2,
         _ => 0,
@@ -77,7 +78,7 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, wid
     };
     let mut map = Map::new();
     let bar = pct
-        .map(|p| usage::bar(p, cells, s.sidebar_style, s.sidebar_size))
+        .map(|p| usage::bar(p, cells, s.sidebar_style.unwrap_or(usage::Style::Dots), s.sidebar_size))
         .map(|(used, rail)| if glue { (used, rail) } else { (used + &rail, String::new()) });
     for (b, _) in BUCKETS {
         let mine = pct.is_some_and(|p| usage::bucket(p) == b);
@@ -790,6 +791,17 @@ mod tests {
         put_subagent_hooks(&mut bare, Some("'/x/herdr-pacer'"));
         put_subagent_hooks(&mut bare, None);
         assert_eq!(bare, json!({}), "no empty hooks left behind");
+    }
+
+    #[test]
+    fn a_sidebar_in_numbers_draws_no_bar() {
+        let s = Settings { sidebar_style: None, ..Settings::default() };
+        let row = tokens(0, Some(42), &s, true, "", 22);
+        assert_eq!(row["pacer_ctx_ok"], " 42%");
+        assert!(row["pacer_ctx"].is_null(), "no rail");
+        assert_eq!(tokens(0, Some(95), &s, true, "", 22)["pacer_ctx_crit"], " 95%");
+        let line = Settings { one_line: true, metrics: [true, true, false], ..s };
+        assert_eq!(tokens(0, Some(58), &line, true, "", 22)["pacer_ctx_warn"], "ctx 58%", "one line, numbers only");
     }
 
     #[test]
