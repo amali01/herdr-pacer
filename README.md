@@ -149,7 +149,8 @@ sit together, its worktrees included. An orchestrator goes by its repo
 session nobody named, which Herdr would call by its harness alone
 (`herdr-pacer`, or `herdr-pacer 1` and `herdr-pacer 2` beside another); the
 harness still shows in superscript. A worker leaves out the repo its parent
-already shows. With the usage on one line, the tree
+already shows. Superscript can render unevenly in some fonts: `"sidebar": { "account": "plain" }`
+in `settings.json` writes the account as stored (default `"tiny"`). With the usage on one line, the tree
 runs on through it, the labels in superscript so it fits:
 
 ```

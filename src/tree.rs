@@ -173,7 +173,7 @@ fn root_names(nodes: &[Node], places: &[Place]) -> Vec<Option<String>> {
 /// carries it or its parent shows the same.
 /// `names` come from the tree itself, so a flat view (priority order) keeps
 /// them.
-fn draw(nodes: &[Node], places: &[Place], names: Vec<Option<String>>) -> Vec<Map<String, Value>> {
+fn draw(nodes: &[Node], places: &[Place], names: Vec<Option<String>>, plain: bool) -> Vec<Map<String, Value>> {
     nodes
         .iter()
         .zip(places)
@@ -181,14 +181,14 @@ fn draw(nodes: &[Node], places: &[Place], names: Vec<Option<String>>) -> Vec<Map
         .map(|((n, p), name)| {
             let up = p.up.map(|u| &nodes[u]);
             let repo = n.repo.as_deref().filter(|&r| name.is_none() && up.is_none_or(|u| u.repo.as_deref() != Some(r)));
-            tokens(p, n, name.as_deref().unwrap_or(&n.label), repo)
+            tokens(p, n, name.as_deref().unwrap_or(&n.label), repo, plain)
         })
         .collect()
 }
 
 /// The tokens that draw one agent: its branch, its name, its repo and
 /// account, the rails of its usage line, and its sort key.
-fn tokens(p: &Place, n: &Node, name: &str, repo: Option<&str>) -> Map<String, Value> {
+fn tokens(p: &Place, n: &Node, name: &str, repo: Option<&str>, plain: bool) -> Map<String, Value> {
     let mut map = Map::new();
     // a branch lines up under the name of a root, whose circle Herdr draws
     // two cells left of where a row's later lines start
@@ -199,7 +199,8 @@ fn tokens(p: &Place, n: &Node, name: &str, repo: Option<&str>) -> Map<String, Va
         count => format!("{name} ⁺{}", tiny(&count.to_string())),
     };
     map.insert("pacer_name".into(), name.into());
-    let with: Vec<String> = repo.map(String::from).into_iter().chain(n.account.as_deref().map(tiny)).collect();
+    let account = n.account.as_deref().map(|a| if plain { a.to_string() } else { tiny(a) });
+    let with: Vec<String> = repo.map(String::from).into_iter().chain(account).collect();
     map.insert("pacer_repo".into(), if with.is_empty() { Value::Null } else { with.join(" ").into() });
     // the usage rows lead with them in a token of their own, so the tree stays
     // gray whatever color the usage takes; Herdr trims a token's spaces at
@@ -279,7 +280,8 @@ pub fn sync() -> herdr::Result<()> {
         places.iter_mut().for_each(|p| *p = Place { key: std::mem::take(&mut p.key), ..Place::default() });
     }
     let mut failed = None;
-    for ((want, node), a) in draw(&nodes, &places, names).into_iter().zip(&nodes).zip(&agents) {
+    let plain = crate::settings::load().plain_account;
+    for ((want, node), a) in draw(&nodes, &places, names, plain).into_iter().zip(&nodes).zip(&agents) {
         let changed: Map<String, Value> = want.into_iter().filter(|(k, v)| &a["tokens"][k] != v).collect();
         if node.pane.is_empty() || changed.is_empty() {
             continue;
@@ -571,7 +573,7 @@ mod tests {
     /// tokens, a space after its circle (○ here).
     fn drawn(nodes: &[Node]) -> Vec<String> {
         let places = layout(nodes);
-        let mut lines: Vec<(String, String)> = draw(nodes, &places, root_names(nodes, &places))
+        let mut lines: Vec<(String, String)> = draw(nodes, &places, root_names(nodes, &places), false)
             .iter()
             .map(|m| {
                 let branch = m["pacer_branch"].as_str().map(|b| format!("{b} · ")).unwrap_or_default();
@@ -641,7 +643,7 @@ mod tests {
         let refs: Vec<&Node> = nodes.iter().collect();
         assert_eq!(fold(&refs), [2, 0, 0, 1, 0], "a subagent's own subagent counts on the agent above both");
         nodes[0].hidden = 2;
-        assert_eq!(tokens(&Place::default(), &nodes[0], "orch", None)["pacer_name"], "orch ⁺²");
+        assert_eq!(tokens(&Place::default(), &nodes[0], "orch", None, false)["pacer_name"], "orch ⁺²");
         // a session using subagents is no orchestrator; one starting workers is
         let solo = [node("c", "claude", None), node("s", "a", Some("c"))];
         let mut solo = solo;
@@ -706,15 +708,26 @@ mod tests {
         let places = layout(&nodes);
         let names = root_names(&nodes, &places);
         let flat: Vec<Place> = places.iter().map(|p| Place { key: p.key.clone(), ..Place::default() }).collect();
-        let maps = draw(&nodes, &flat, names);
+        let maps = draw(&nodes, &flat, names, false);
         assert_eq!((maps[0]["pacer_name"].as_str(), maps[1]["pacer_name"].as_str()), (Some("gh-dash orch"), Some("claude")), "the worker stays a worker");
+    }
+
+    #[test]
+    fn the_account_is_tiny_unless_the_settings_ask_for_plain() {
+        let mut n = node("p1", "orch", None);
+        n.account = Some("Work.Q".into());
+        let p = &layout(std::slice::from_ref(&n))[0];
+        assert_eq!(tokens(p, &n, "orch", None, false)["pacer_repo"], "ʷᵒʳᵏ.q", "default: superscripts");
+        assert_eq!(tokens(p, &n, "orch", None, true)["pacer_repo"], "Work.Q", "plain: as stored");
+        n.hidden = 2;
+        assert_eq!(tokens(p, &n, "orch", None, true)["pacer_name"], "orch ⁺²", "the hidden count stays tiny");
     }
 
     #[test]
     fn a_root_has_no_branch_and_nothing_said_has_no_token() {
         let mut n = node("p1", "orch", None);
         n.account = None;
-        let m = tokens(&layout(std::slice::from_ref(&n))[0], &n, "orch", None);
+        let m = tokens(&layout(std::slice::from_ref(&n))[0], &n, "orch", None, false);
         assert!(m["pacer_branch"].is_null() && m["pacer_repo"].is_null());
         assert_eq!(m["pacer_name"], "orch");
     }

@@ -32,6 +32,8 @@ pub struct Settings {
     /// Each Claude subagent its own pane, listed under its agent (tree.rs);
     /// off until asked for, since it opens a tab.
     pub subagent_panes: bool,
+    /// The agent's account in the tree as stored, not in superscript.
+    pub plain_account: bool,
     /// Tab bar: agents with a segment (none: the view is off), windows shown,
     /// and a style, None for the numbers alone.
     pub tab_agents: [bool; 3],
@@ -57,6 +59,7 @@ impl Default for Settings {
             sidebar_style: Style::Dots,
             sidebar_size: 2,
             subagent_panes: false,
+            plain_account: false,
             tab_agents: [false; 3],
             tab_windows: [true, true, false],
             tab_style: Some(Style::Dots),
@@ -117,6 +120,7 @@ pub fn load() -> Settings {
         sidebar_style: style(&v["sidebar"], d.sidebar_style),
         sidebar_size: size(&v["sidebar"], d.sidebar_size),
         subagent_panes: v["sidebar"]["subagent_panes"] == true,
+        plain_account: v["sidebar"]["account"] == "plain",
         tab_agents: flags(&v["tabbar"]["agents"], AGENTS.map(|a| a.0), d.tab_agents),
         tab_windows: flags(&v["tabbar"]["windows"], WINDOWS.map(|w| w.0), d.tab_windows),
         // 0.8 saved the numbers alone as zero dots
@@ -169,6 +173,7 @@ pub fn save(s: &Settings) {
             "style": s.sidebar_style.name(),
             "size": s.sidebar_size,
             "subagent_panes": s.subagent_panes,
+            "account": if s.plain_account { "plain" } else { "tiny" },
         },
         "tabbar": {
             "agents": object(AGENTS.map(|a| a.0), s.tab_agents),
@@ -216,6 +221,7 @@ mod tests {
             subagent_panes: true,
             tab_agents: [true, false, true],
             tab_style: None,
+            plain_account: true,
             claude_dirs: vec!["~/.claude-2".into()],
             ..load()
         };
@@ -227,6 +233,8 @@ mod tests {
         fs::write(path(), r#"{"sidebar": {"dots": 1}, "tabbar": {"dots": 0}}"#).unwrap();
         let old = load();
         assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Style::Dots, 1, None));
+        fs::write(path(), r#"{"sidebar": {"account": "bogus"}}"#).unwrap();
+        assert!(!load().plain_account, "anything but plain is tiny");
         fs::write(path(), r#"{"order": ["claude", "nope", "claude"]}"#).unwrap();
         assert_eq!(load().order, [1, 0, 2], "unknown and repeated keys dropped, the rest follow");
         let _ = fs::remove_dir_all(&dir);
