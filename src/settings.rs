@@ -109,9 +109,10 @@ fn style(v: &Value, default: Style) -> Style {
 
 /// Three ascending boundaries in 0–100; anything else keeps the defaults.
 fn levels(v: &Value, default: [u32; 3]) -> [u32; 3] {
-    let at: Vec<u64> = v.as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
-    match at[..] {
-        [a, b, c] if at.len() == 3 && a < b && b < c && c <= 100 => [a as u32, b as u32, c as u32],
+    // map, not filter: one entry that is not a number spoils the whole list
+    let at: Option<Vec<u64>> = v.as_array().map(|a| a.iter().map(Value::as_u64).collect()).unwrap_or_default();
+    match at.as_deref() {
+        Some(&[a, b, c]) if a < b && b < c && c <= 100 => [a as u32, b as u32, c as u32],
         _ => default,
     }
 }
@@ -119,9 +120,9 @@ fn levels(v: &Value, default: [u32; 3]) -> [u32; 3] {
 /// Four `#rrggbb` colours; anything else keeps the defaults.
 fn colors(v: &Value, default: [String; 4]) -> [String; 4] {
     let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit());
-    let given: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    match given[..] {
-        [a, b, c, d] if given.len() == 4 && [a, b, c, d].iter().all(|x| hex(x)) => [a, b, c, d].map(String::from),
+    let given: Option<Vec<&str>> = v.as_array().map(|a| a.iter().map(Value::as_str).collect()).unwrap_or_default();
+    match given.as_deref() {
+        Some(&[a, b, c, d]) if [a, b, c, d].iter().all(|x| hex(x)) => [a, b, c, d].map(String::from),
         _ => default,
     }
 }
@@ -294,7 +295,7 @@ mod tests {
         std::env::set_var("HERDR_PLUGIN_CONFIG_DIR", &dir);
         fs::create_dir_all(&dir).unwrap();
         let d = Settings::default();
-        for bad in [r##"[70,50,90]"##, r##"[50,50,90]"##, r##"[10,20]"##, r##"[50,70,101]"##, r##"["50",70,90]"##] {
+        for bad in [r##"[70,50,90]"##, r##"[50,50,90]"##, r##"[10,20]"##, r##"[50,70,101]"##, r##"["50",70,90]"##, r##"[10,"x",20,30]"##] {
             fs::write(path(), format!(r##"{{"levels": {{"at": {bad}}}}}"##)).unwrap();
             assert_eq!(load().levels, d.levels, "{bad}");
         }
@@ -303,6 +304,7 @@ mod tests {
             r##"["red","#ffb055","#e6c800","#ff5555"]"##,
             r##"["#12345","#ffb055","#e6c800","#ff5555"]"##,
             r##"["#gggggg","#ffb055","#e6c800","#ff5555"]"##,
+            r##"["#0a0b0c",5,"#0a0b0d","#0a0b0e","#0a0b0f"]"##,
         ] {
             fs::write(path(), format!(r##"{{"levels": {{"colors": {bad}}}}}"##)).unwrap();
             assert_eq!(load().colors, d.colors, "{bad}");

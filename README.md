@@ -254,7 +254,9 @@ entry for them: after editing either, run `herdr-pacer setup` (or
 `herdr plugin action invoke herdr-pacer.setup`), which rewrites the sidebar rows
 in `config.toml` with the new colours and restarts the docks. If `at` is not
 three ascending numbers from 0 to 100, or `colors` is not four `#rrggbb`
-colours, the whole entry is ignored and the defaults are used.
+colours, the whole entry is ignored and the defaults are used. The sidebar's
+one-line layout keeps the colours of Herdr's theme; its boundaries still follow
+`"at"`.
 
 ### More than one Claude account
 
