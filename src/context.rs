@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const BUCKETS: [(&str, &str); 4] = [("ok", "#00af50"), ("warn", "#ffb055"), ("hot", "#e6c800"), ("crit", "#ff5555")];
+const BUCKETS: [&str; 4] = ["ok", "warn", "hot", "crit"];
 const RAIL_FG: &str = "#46424e";
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -80,8 +80,8 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, wid
     let bar = pct
         .map(|p| usage::bar(p, cells, s.sidebar_style.unwrap_or(usage::Style::Dots), s.sidebar_size))
         .map(|(used, rail)| if glue { (used, rail) } else { (used + &rail, String::new()) });
-    for (b, _) in BUCKETS {
-        let mine = pct.is_some_and(|p| usage::bucket(p) == b);
+    for b in BUCKETS {
+        let mine = pct.is_some_and(|p| usage::bucket(p, &s.levels) == b);
         let value = match (&bar, mine) {
             (Some((used, _)), true) => json!(text(pct.unwrap_or(0), used)),
             _ => Value::Null,
@@ -99,7 +99,7 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, wid
 fn legacy() -> Map<String, Value> {
     let mut map: Map<String, Value> = BUCKETS
         .iter()
-        .flat_map(|(b, _)| [format!("pacer_ctx_{b}_u"), format!("pacer_ctx_{b}_t")])
+        .flat_map(|b| [format!("pacer_ctx_{b}_u"), format!("pacer_ctx_{b}_t")])
         .map(|k| (k, Value::Null))
         .collect();
     map.insert("pacer_ctx".into(), Value::Null);
@@ -111,10 +111,11 @@ fn legacy() -> Map<String, Value> {
 /// A metric's five tokens. After the first metric on one line they are glued
 /// on, and the value brings its own leading blank. A Herdr without `glue`
 /// gets none: it would reject the whole config.toml.
-fn group(prefix: &str, glued: bool, glue: bool) -> String {
+fn group(prefix: &str, glued: bool, glue: bool, colors: &[String; 4]) -> String {
     let attr = |on: bool| if glue && on { ", glue = true" } else { "" };
     let used: Vec<String> = BUCKETS
         .iter()
+        .zip(colors)
         .map(|(b, fg)| format!("{{ token = \"$pacer_{prefix}_{b}\", fg = \"{fg}\"{} }}", attr(glued)))
         .collect();
     format!("[{}, {{ token = \"$pacer_{prefix}\", fg = \"{RAIL_FG}\"{} }}]", used.join(", "), attr(true))
@@ -124,16 +125,16 @@ fn group(prefix: &str, glued: bool, glue: bool) -> String {
 /// layout: one token, which has one color, so the line takes its fullest
 /// window's, none while all are fine. Labels in superscript, so it fits
 /// after the tree's lines.
-fn line_tokens(lines: &str, pcts: [Option<u32>; 3]) -> Map<String, Value> {
+fn line_tokens(lines: &str, pcts: [Option<u32>; 3], s: &Settings) -> Map<String, Value> {
     let parts: Vec<String> = METRICS.iter().zip(pcts).filter_map(|(m, p)| Some(format!("{}{}", crate::tree::tiny(m.2), p?))).collect();
-    let worst = pcts.iter().flatten().max().map(|&p| usage::bucket(p)).filter(|_| !parts.is_empty());
+    let worst = pcts.iter().flatten().max().map(|&p| usage::bucket(p, &s.levels)).filter(|_| !parts.is_empty());
     // as on the bar rows: lines with no line in them are only an indent
     let (text, lines) = match lines.contains('│') {
         true => (parts.join(" "), lines),
         false => (crate::tree::lead(format!("{}{}", lines.replace('⠀', " "), parts.join(" "))), ""),
     };
     let mut map: Map<String, Value> =
-        BUCKETS.iter().map(|(b, _)| (format!("pacer_use_{b}"), if worst == Some(*b) { json!(text) } else { Value::Null })).collect();
+        BUCKETS.iter().map(|b| (format!("pacer_use_{b}"), if worst == Some(*b) { json!(text) } else { Value::Null })).collect();
     let lines = (worst.is_some() && !lines.is_empty()).then(|| lines.to_string());
     map.insert("pacer_lines_use".into(), lines.map_or(Value::Null, Value::from));
     map
@@ -149,7 +150,7 @@ pub fn rows_toml(s: &Settings, glue: bool, palette: &crate::theme::Palette) -> S
         "[\"$pacer_branch\", \"state_icon\", {{ token = \"$pacer_name\"{}, bold = true }}, \"$pacer_repo\"]",
         fg(&palette.subtext0)
     )];
-    let groups: Vec<String> = METRICS.iter().enumerate().map(|(i, m)| group(m.1, s.one_line && i > 0, glue)).collect();
+    let groups: Vec<String> = METRICS.iter().enumerate().map(|(i, m)| group(m.1, s.one_line && i > 0, glue, &s.colors)).collect();
     match (s.one_line, glue) {
         (true, false) => rows.push(format!(
             "[\"$pacer_lines_use\", \"$pacer_use_ok\", {}]",
@@ -257,7 +258,7 @@ pub fn report_usage(pane: &str, agent: &str, account: &str, s: &Settings, rows: 
     }
     if s.one_line && !glue {
         // reported after the context bar, whose number it reads back
-        map.extend(line_tokens(&lines, [recalled(pane).filter(|_| s.metrics[0]), five, week]));
+        map.extend(line_tokens(&lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s));
     }
     let mut params = json!({ "tokens": map });
     match account_label(agent, account, found.as_ref()) {
@@ -806,14 +807,27 @@ mod tests {
 
     #[test]
     fn one_usage_line_takes_its_fullest_windows_color() {
-        let line = line_tokens("", [Some(17), Some(34), Some(19)]);
+        let d = Settings::default();
+        let line = line_tokens("", [Some(17), Some(34), Some(19)], &d);
         assert_eq!(line["pacer_use_ok"], "ᶜᵗˣ17 ⁵ʰ34 ʷᵏ19");
         assert!(line["pacer_use_crit"].is_null());
-        let line = line_tokens("", [Some(21), None, Some(98)]);
+        let line = line_tokens("", [Some(21), None, Some(98)], &d);
         assert_eq!(line["pacer_use_crit"], "ᶜᵗˣ21 ʷᵏ98", "a window with no number is left out");
         assert!(line["pacer_use_ok"].is_null());
-        assert!(line_tokens("│", [None; 3]).values().all(Value::is_null), "no numbers, no line, no lines");
-        assert_eq!(line_tokens("│", [Some(1), None, None])["pacer_lines_use"], "│");
+        assert!(line_tokens("│", [None; 3], &d).values().all(Value::is_null), "no numbers, no line, no lines");
+        assert_eq!(line_tokens("│", [Some(1), None, None], &d)["pacer_lines_use"], "│");
+        let custom = Settings { levels: [25, 50, 75], ..d };
+        assert_eq!(line_tokens("", [Some(30), None, None], &custom)["pacer_use_warn"], "ᶜᵗˣ30", "the chosen boundaries");
+    }
+
+    #[test]
+    fn rows_take_the_chosen_colours() {
+        let colors = ["#0a0b0c", "#0a0b0d", "#0a0b0e", "#0a0b0f"].map(String::from);
+        let text = rows_toml(&Settings { colors, ..Settings::default() }, false, &crate::theme::Palette::default());
+        for fg in ["#0a0b0c", "#0a0b0d", "#0a0b0e", "#0a0b0f"] {
+            assert!(text.contains(&format!("fg = \"{fg}\"")), "{fg} in the rows");
+        }
+        assert!(!text.contains("#00af50"), "no default level colour left");
     }
 
     #[test]

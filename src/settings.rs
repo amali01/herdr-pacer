@@ -44,6 +44,10 @@ pub struct Settings {
     /// Claude config dirs to show besides the default, as CLAUDE_CONFIG_DIR
     /// names them. Sessions add theirs on their own; these need no session.
     pub claude_dirs: Vec<String>,
+    /// Usage levels: the boundaries of warn, hot and crit in percent, and the
+    /// colours of ok, warn, hot and crit as `#rrggbb` (usage::bucket, tui).
+    pub levels: [u32; 3],
+    pub colors: [String; 4],
 }
 
 impl Default for Settings {
@@ -66,6 +70,8 @@ impl Default for Settings {
             tab_style: Some(Style::Dots),
             tab_size: 2,
             claude_dirs: vec![],
+            levels: [50, 70, 90],
+            colors: ["#00af50", "#ffb055", "#e6c800", "#ff5555"].map(String::from),
         }
     }
 }
@@ -101,6 +107,31 @@ fn style(v: &Value, default: Style) -> Style {
     v["style"].as_str().and_then(Style::from_name).unwrap_or(default)
 }
 
+/// Three ascending boundaries in 0–100; anything else keeps the defaults.
+fn levels(v: &Value, default: [u32; 3]) -> [u32; 3] {
+    let at: Vec<u64> = v.as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+    match at[..] {
+        [a, b, c] if at.len() == 3 && a < b && b < c && c <= 100 => [a as u32, b as u32, c as u32],
+        _ => default,
+    }
+}
+
+/// Four `#rrggbb` colours; anything else keeps the defaults.
+fn colors(v: &Value, default: [String; 4]) -> [String; 4] {
+    let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit());
+    let given: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    match given[..] {
+        [a, b, c, d] if given.len() == 4 && [a, b, c, d].iter().all(|x| hex(x)) => [a, b, c, d].map(String::from),
+        _ => default,
+    }
+}
+
+/// The red, green and blue of a `#rrggbb` colour that `colors` has checked.
+pub fn rgb(hex: &str) -> (u8, u8, u8) {
+    let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0);
+    (part(1), part(3), part(5))
+}
+
 pub fn load() -> Settings {
     let d = Settings::default();
     let read = |p: PathBuf| fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
@@ -134,6 +165,8 @@ pub fn load() -> Settings {
         },
         tab_size: size(&v["tabbar"], d.tab_size),
         claude_dirs: v["claude"]["config_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect(),
+        levels: levels(&v["levels"]["at"], d.levels),
+        colors: colors(&v["levels"]["colors"], d.colors),
     }
 }
 
@@ -186,6 +219,7 @@ pub fn save(s: &Settings) {
             "size": s.tab_size,
         },
     });
+    v["levels"] = json!({ "at": s.levels, "colors": s.colors });
     if !s.claude_dirs.is_empty() {
         v["claude"] = json!({ "config_dirs": s.claude_dirs });
     }
@@ -227,6 +261,8 @@ mod tests {
             tab_style: None,
             plain_account: true,
             claude_dirs: vec!["~/.claude-2".into()],
+            levels: [25, 60, 95],
+            colors: ["#0a0b0c".into(), "#0a0b0d".into(), "#0a0b0e".into(), "#0a0b0f".into()],
             ..load()
         };
         save(&s);
@@ -247,6 +283,32 @@ mod tests {
         assert!(!load().plain_account, "anything but plain is tiny");
         fs::write(path(), r#"{"order": ["claude", "nope", "claude"]}"#).unwrap();
         assert_eq!(load().order, [1, 0, 2], "unknown and repeated keys dropped, the rest follow");
+        let _ = fs::remove_dir_all(&dir);
+        std::env::remove_var("HERDR_PLUGIN_CONFIG_DIR");
+    }
+
+    #[test]
+    fn bad_levels_and_colors_fall_back_as_a_whole() {
+        let _turn = crate::SETTINGS_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("herdr-pacer-levels-{}", std::process::id()));
+        std::env::set_var("HERDR_PLUGIN_CONFIG_DIR", &dir);
+        fs::create_dir_all(&dir).unwrap();
+        let d = Settings::default();
+        for bad in [r##"[70,50,90]"##, r##"[50,50,90]"##, r##"[10,20]"##, r##"[50,70,101]"##, r##"["50",70,90]"##] {
+            fs::write(path(), format!(r##"{{"levels": {{"at": {bad}}}}}"##)).unwrap();
+            assert_eq!(load().levels, d.levels, "{bad}");
+        }
+        for bad in [
+            r##"["#00af50","#ffb055","#e6c800"]"##,
+            r##"["red","#ffb055","#e6c800","#ff5555"]"##,
+            r##"["#12345","#ffb055","#e6c800","#ff5555"]"##,
+            r##"["#gggggg","#ffb055","#e6c800","#ff5555"]"##,
+        ] {
+            fs::write(path(), format!(r##"{{"levels": {{"colors": {bad}}}}}"##)).unwrap();
+            assert_eq!(load().colors, d.colors, "{bad}");
+        }
+        fs::write(path(), r##"{"levels": {"colors": ["#FFAA00","#ffb055","#e6c800","#ff5555"]}}"##).unwrap();
+        assert_eq!(load().colors[0], "#FFAA00", "upper-case hex is accepted");
         let _ = fs::remove_dir_all(&dir);
         std::env::remove_var("HERDR_PLUGIN_CONFIG_DIR");
     }

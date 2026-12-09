@@ -27,13 +27,15 @@ const SUBTLE: &str = "\x1b[38;2;150;140;160m";
 const RAIL: &str = "\x1b[38;2;70;66;78m";
 
 /// cc-pacer's palette, so a window looks the same in both pacers.
-fn color(pct: u32) -> &'static str {
-    match usage::bucket(pct) {
-        "crit" => "\x1b[38;2;255;85;85m",
-        "hot" => "\x1b[38;2;230;200;0m",
-        "warn" => "\x1b[38;2;255;176;85m",
-        _ => "\x1b[38;2;0;175;80m",
-    }
+fn color(pct: u32, s: &Settings) -> String {
+    let level = match usage::bucket(pct, &s.levels) {
+        "crit" => 3,
+        "hot" => 2,
+        "warn" => 1,
+        _ => 0,
+    };
+    let (r, g, b) = settings::rgb(&s.colors[level]);
+    format!("\x1b[38;2;{r};{g};{b}m")
 }
 
 /// A line built from colored spans, measured in cells as it grows.
@@ -116,9 +118,9 @@ fn cell(line: &mut Line, label: &str, r: &Row, content: usize, s: &Settings) {
     line.push(SUBTLE, label).push("", " ");
     if cells > 0 {
         let (used, rail) = usage::bar(r.pct, cells, s.dock_style, s.dock_size);
-        line.push(color(r.pct), &used).push(RAIL, &rail).push("", " ");
+        line.push(&color(r.pct, s), &used).push(RAIL, &rail).push("", " ");
     }
-    line.push(color(r.pct), &format!("{:>3}%", r.pct));
+    line.push(&color(r.pct, s), &format!("{:>3}%", r.pct));
     if with_reset {
         let left = reset_left(r).map_or(String::new(), |l| format!("⟳ {l}"));
         line.push("", "  ").push(DIM, &left);
@@ -198,9 +200,9 @@ fn full(rows: &[Row], s: &Settings) -> Vec<String> {
             let (used, rail) = usage::bar(r.pct, cells, s.dock_style, s.dock_size);
             let mut l = Line::default();
             l.push(SUBTLE, &format!("    {label:<7} "))
-                .push(color(r.pct), &used)
+                .push(&color(r.pct, s), &used)
                 .push(RAIL, &rail)
-                .push(color(r.pct), &format!("  {:>3}%", r.pct));
+                .push(&color(r.pct, s), &format!("  {:>3}%", r.pct));
             if let Some(left) = reset_left(r) {
                 l.push(DIM, &format!("   ⟳ {left}"));
             }
@@ -324,6 +326,17 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_colours_follow_the_settings() {
+        let colors = ["#0a0b0c", "#0a0b0d", "#0a0b0e", "#0a0b0f"].map(String::from);
+        let s = Settings { levels: [25, 50, 75], colors, ..Settings::default() };
+        assert_eq!(color(10, &s), "\x1b[38;2;10;11;12m", "ok");
+        assert_eq!(color(30, &s), "\x1b[38;2;10;11;13m", "warn at 25");
+        assert_eq!(color(80, &s), "\x1b[38;2;10;11;15m", "crit at 75");
+        assert_eq!(color(60, &Settings::default()), "\x1b[38;2;255;176;85m", "defaults unchanged: warn");
+        assert_eq!(color(75, &Settings::default()), "\x1b[38;2;230;200;0m", "defaults unchanged: hot");
+    }
 
     fn visible(s: &str) -> String {
         let mut out = String::new();

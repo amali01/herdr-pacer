@@ -246,6 +246,16 @@ turn, dock or no dock. The choices live in `settings.json` in the plugin's confi
 directory (`herdr plugin config-dir herdr-pacer`); switching the layout rewrites
 the sidebar rows in `config.toml` and reloads Herdr.
 
+The usage levels are in the same file under `"levels"`. `"at"` holds the three
+boundaries in percent, warn, hot and crit: `[50, 70, 90]` by default, so a bar
+is green below 50%. `"colors"` holds the `#rrggbb` colours of ok, warn, hot and
+crit: `["#00af50", "#ffb055", "#e6c800", "#ff5555"]` by default. The popup has no
+entry for them: after editing either, run `herdr-pacer setup` (or
+`herdr plugin action invoke herdr-pacer.setup`), which rewrites the sidebar rows
+in `config.toml` with the new colours and restarts the docks. If `at` is not
+three ascending numbers from 0 to 100, or `colors` is not four `#rrggbb`
+colours, the whole entry is ignored and the defaults are used.
+
 ### More than one Claude account
 
 Claude Code keeps a login per config directory: start it with

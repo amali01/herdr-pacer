@@ -87,12 +87,13 @@ pub fn bar(pct: u32, cells: usize, style: Style, size: u8) -> (String, String) {
     (used, rail)
 }
 
-/// cc-pacer's thresholds, so both pacers read the same.
-pub fn bucket(pct: u32) -> &'static str {
+/// The level of `pct` under the boundaries `at` (warn, hot, crit); the
+/// defaults are cc-pacer's, so both pacers read the same.
+pub fn bucket(pct: u32, at: &[u32; 3]) -> &'static str {
     match pct {
-        90.. => "crit",
-        70.. => "hot",
-        50.. => "warn",
+        p if p >= at[2] => "crit",
+        p if p >= at[1] => "hot",
+        p if p >= at[0] => "warn",
         _ => "ok",
     }
 }
@@ -938,7 +939,10 @@ mod tests {
 
     #[test]
     fn thresholds_and_durations() {
-        assert_eq!([bucket(49), bucket(50), bucket(70), bucket(90)], ["ok", "warn", "hot", "crit"]);
+        let d = [50, 70, 90];
+        assert_eq!([bucket(49, &d), bucket(50, &d), bucket(70, &d), bucket(90, &d)], ["ok", "warn", "hot", "crit"]);
+        let c = [25, 50, 75];
+        assert_eq!([bucket(24, &c), bucket(25, &c), bucket(50, &c), bucket(75, &c)], ["ok", "warn", "hot", "crit"], "chosen boundaries");
         assert_eq!(duration(0), "now");
         assert_eq!(duration(46 * 60), "46m");
         assert_eq!(duration(2 * 3600 + 14 * 60), "2h14m");
