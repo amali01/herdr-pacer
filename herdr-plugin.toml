@@ -13,61 +13,61 @@ command = ["sh", "-c", "command -v cargo > /dev/null || { echo 'herdr-pacer is b
 # Codex and OpenCode cannot report their own context, so Herdr pokes us when an
 # agent's status changes — which is exactly when a turn has just ended.
 [[startup]]
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" panes sweep"]
+command = ["target/release/herdr-pacer", "panes", "sweep"]
 
 [[startup]]
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" ensure"]
+command = ["target/release/herdr-pacer", "ensure"]
 
 [[events]]
 on = "pane.agent_detected"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" panes event"]
+command = ["target/release/herdr-pacer", "panes", "event"]
 
 [[events]]
 on = "pane.agent_status_changed"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" panes event"]
+command = ["target/release/herdr-pacer", "panes", "event"]
 
 # Who started whom: each agent's place in the tree, its status and repo, and
 # the Agents view sorted by it. A server restart drops both, so startup puts
 # them back; a moved pane or renamed workspace redraws the repo.
 [[startup]]
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree view"]
+command = ["target/release/herdr-pacer", "tree", "view"]
 
 [[startup]]
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 [[events]]
 on = "pane.agent_detected"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 [[events]]
 on = "pane.agent_status_changed"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 [[events]]
 on = "pane.closed"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 [[events]]
 on = "pane.moved"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 [[events]]
 on = "workspace.renamed"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" tree sync"]
+command = ["target/release/herdr-pacer", "tree", "sync"]
 
 # The usage dock: a pane along the bottom of every tab. Tabs dock when they are
 # created or visited, so a restored session heals as you move around.
 [[events]]
 on = "tab.created"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" ensure"]
+command = ["target/release/herdr-pacer", "ensure"]
 
 [[events]]
 on = "tab.focused"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" ensure"]
+command = ["target/release/herdr-pacer", "ensure"]
 
 [[events]]
 on = "workspace.focused"
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/target/release/herdr-pacer\" ensure"]
+command = ["target/release/herdr-pacer", "ensure"]
 
 [[actions]]
 id = "setup"
