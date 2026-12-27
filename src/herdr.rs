@@ -50,6 +50,11 @@ pub fn report_metadata(pane_id: &str, mut params: Value, ttl_ms: Option<u64>) ->
     call("pane.report_metadata", params).map(drop)
 }
 
+/// A message on the user's screen: hooks and keys have no terminal to say it in.
+pub fn toast(title: &str, body: &str) {
+    let _ = call("notification.show", json!({ "title": title, "body": body }));
+}
+
 /// The event a hook runs for, null when there is none.
 pub fn event() -> Value {
     std::env::var("HERDR_PLUGIN_EVENT_JSON").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()

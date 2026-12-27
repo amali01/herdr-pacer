@@ -467,7 +467,13 @@ fn orphaned(file: &str, nodes: &[Node], workspaces: &[Value]) -> bool {
 fn forget_closed(nodes: &[Node], workspaces: &[Value]) {
     for file in std::fs::read_dir(crate::usage::state_dir()).into_iter().flatten().flatten() {
         let settled = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60));
-        if settled && orphaned(&file.file_name().to_string_lossy(), nodes, workspaces) {
+        let name = file.file_name().to_string_lossy().into_owned();
+        // Herdr may list no workspace while it starts: only a tab it says is gone counts
+        let kept = || {
+            let tab = std::fs::read_to_string(file.path()).unwrap_or_default();
+            name.starts_with("subagents-tab-") && !herdr::gone("tab.get", json!({ "tab_id": tab.trim() }))
+        };
+        if settled && orphaned(&name, nodes, workspaces) && !kept() {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -510,7 +516,7 @@ pub fn toggle_subagents() -> herdr::Result<()> {
         (false, n) => format!("{n} back in the list, under their agents."),
     };
     let title = if hide { "Claude subagents hidden" } else { "Claude subagents shown" };
-    let _ = call("notification.show", json!({ "title": title, "body": body }));
+    herdr::toast(title, &body);
     sync()
 }
 
