@@ -1,0 +1,24 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # the platforms herdr-plugin.toml names, and the Rust the README asks for
+        os: [ubuntu-latest, macos-latest]
+        rust: [stable, "1.89"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal --component clippy
+      - run: cargo +${{ matrix.rust }} test --locked
+      - if: matrix.rust == 'stable'
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
