@@ -65,9 +65,11 @@ Herdr gives plugins no room of their own outside the tab, so the dock is an
 ordinary pane that `herdr-pacer ensure` keeps along the bottom with ordinary API
 calls. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-sidebar)'s.
 
-- **Where it goes.** A tab is docked when it is created or visited. Panes beside
-  the dock pass through a temporary tab while it widens to the full tab; their
-  processes keep running and your focus stays where it was.
+- **Where it goes.** Under everything else in the tab, as wide as the tab. Your
+  splits, their sizes and your focus stay as they were, and nothing running in
+  them restarts: panes side by side step out into tabs of their own for a moment
+  while the dock goes in. A bottom row of only a few lines is not squeezed; the
+  dock goes under the rows above it too.
 - **Size.** A row per window it shows, a title row, and the pane border. Drag
   the border to resize it; a dock that is already there is only resized again
   when the windows it shows change.
@@ -77,8 +79,8 @@ calls. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-side
   the agents that do and a `+N` for the rest.
 - **Show and hide** apply to every tab: `prefix+u` or `prefix+U`, or `✕` on
   the dock. Nothing else is bound, so `ctrl+u` still reaches your shell. Shown
-  again, it comes back in the current tab and in
-  the others as you visit them.
+  again, it comes back in every tab at once. A tab whose focused pane would have
+  to step out gets it when you visit, so no tab jumps into view by itself.
 
 The full popup is still there as the `herdr-pacer.open` action.
 

@@ -1,14 +1,15 @@
 //! Keeps a usage pane docked along the bottom of every tab.
 //!
-//! Herdr has no pane placement for this, so it is built from stock calls, the
-//! way herdr-sidebar builds its side column: move the dock in under the
-//! bottom-left pane, then widen it by bouncing each pane beside it through a
-//! temporary tab and splitting it back next to the pane above — pane.move keeps
-//! their processes. Whether it is hidden lives in settings.json.
+//! Herdr has no pane placement for this and splits one pane at a time, so a
+//! dock under several panes side by side takes a detour, in stock calls: all
+//! but the first step out into tabs of their own, the dock goes in under that
+//! one, and the rest come back to the splits they had. pane.move keeps their
+//! processes. Whether it is hidden lives in settings.json.
 
 use crate::herdr::{call, toast, Result};
 use crate::settings;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const MARK: &str = "herdr-pacer\" dock"; // how a live dock is told from other panes
@@ -36,9 +37,7 @@ pub fn root() -> PathBuf {
 
 // ── layout math (pure; the tests cover it) ──
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 struct Rect {
-    x: i64,
     y: i64,
     w: i64,
     h: i64,
@@ -46,7 +45,7 @@ struct Rect {
 
 fn rect(v: &Value) -> Rect {
     let n = |k: &str| v[k].as_i64().unwrap_or(0);
-    Rect { x: n("x"), y: n("y"), w: n("width"), h: n("height") }
+    Rect { y: n("y"), w: n("width"), h: n("height") }
 }
 
 fn walk(node: &Value) -> Vec<&Value> {
@@ -69,25 +68,33 @@ fn is_dock(pane: &Value, root: &str) -> bool {
     }
 }
 
-fn bottom_left(panes: &[(String, Rect)], area: Rect) -> Option<&(String, Rect)> {
-    panes.iter().find(|(_, r)| r.x == 0 && r.y + r.h == area.h)
+fn is_split(node: &Value, direction: &str) -> bool {
+    node["type"] == "split" && node["direction"] == direction
 }
 
-fn full_width(panes: &[(String, Rect)], area: Rect, dock: &str) -> bool {
-    panes.iter().any(|(id, r)| id == dock && r.w >= area.w)
+/// What the dock goes under: the last of the rows a layout is split into, while
+/// it has `room`, so one of a few lines is not squeezed to nothing.
+fn bottom<'a>(node: &'a Value, rects: &HashMap<String, Rect>, room: i64) -> &'a Value {
+    let last = &node["second"];
+    if is_split(node, "down") && height(last, rects) >= room { bottom(last, rects, room) } else { node }
 }
 
-/// (pane beside the dock, pane above the dock, the share the second keeps of
-/// their width), or None once the dock spans the tab. Moving the first next to
-/// the second widens the dock.
-fn widen_step(panes: &[(String, Rect)], area: Rect, dock: &str) -> Option<(String, String, f64)> {
-    let me = panes.iter().find(|(id, _)| id == dock)?.1;
-    if me.w >= area.w {
-        return None;
+/// How high a part of a layout is.
+fn height(node: &Value, rects: &HashMap<String, Rect>) -> i64 {
+    let of: Vec<&Rect> = walk(node).iter().filter_map(|p| rects.get(p["pane_id"].as_str()?)).collect();
+    of.iter().map(|r| r.y + r.h).max().unwrap_or(0) - of.iter().map(|r| r.y).min().unwrap_or(0)
+}
+
+/// The moves that split `node` again as it was, from its first pane alone:
+/// (pane, the one it goes beside or under, direction, ratio). A pane `at` does
+/// not know has closed; the others close ranks.
+fn rebuild(node: &Value, at: &HashMap<String, String>) -> Vec<(String, String, Value, Value)> {
+    let first_of = |n: &Value| walk(n).iter().find_map(|p| at.get(p["pane_id"].as_str()?)).cloned();
+    if node["type"] != "split" {
+        return vec![];
     }
-    let beside = panes.iter().find(|(id, r)| id != dock && r.x == me.x + me.w && r.y <= me.y && me.y < r.y + r.h)?;
-    let above = panes.iter().find(|(id, r)| id != dock && r.x == me.x && r.y + r.h == me.y)?;
-    Some((beside.0.clone(), above.0.clone(), above.1.w as f64 / (above.1.w + beside.1.w) as f64))
+    let here = first_of(&node["second"]).zip(first_of(&node["first"])).map(|(pane, beside)| (pane, beside, node["direction"].clone(), node["ratio"].clone()));
+    here.into_iter().chain(rebuild(&node["first"], at)).chain(rebuild(&node["second"], at)).collect()
 }
 
 /// The share the panes above keep, so the dock gets `rows` rows.
@@ -101,9 +108,9 @@ fn tree(tab: &str) -> Result<Value> {
     Ok(call("layout.export", json!({ "tab_id": tab }))?["layout"].take())
 }
 
-fn geometry(tab: &str) -> Result<(Vec<(String, Rect)>, Rect)> {
-    let layout = tree(tab)?;
-    let first = walk(&layout["root"]).first().and_then(|p| p["pane_id"].as_str()).unwrap_or_default().to_string();
+/// Where each pane of a layout sits, and the tab's area.
+fn geometry(root: &Value) -> Result<(HashMap<String, Rect>, Rect)> {
+    let first = walk(root).first().map(|p| p["pane_id"].clone());
     let g = call("pane.layout", json!({ "pane_id": first }))?;
     let panes = g["layout"]["panes"]
         .as_array()
@@ -118,18 +125,12 @@ fn tabs() -> Result<Vec<Value>> {
     Ok(call("tab.list", json!({}))?["tabs"].as_array().cloned().unwrap_or_default())
 }
 
-fn focused_tab() -> Result<Option<String>> {
-    Ok(tabs()?.iter().find(|t| t["focused"] == true).and_then(|t| t["tab_id"].as_str()).map(String::from))
-}
-
-fn event_tab() -> Result<Option<String>> {
+/// The tab a hook is about, or the one a command was typed in.
+fn event_tab() -> Option<String> {
     let event = crate::herdr::event();
     let data = if event["data"].is_object() { &event["data"] } else { &event };
     let tab = data["tab_id"].as_str().or(data["tab"]["tab_id"].as_str()).map(String::from);
-    match tab.or_else(|| std::env::var("HERDR_TAB_ID").ok()) {
-        Some(tab) => Ok(Some(tab)),
-        None => focused_tab(),
-    }
+    tab.or_else(|| std::env::var("HERDR_TAB_ID").ok())
 }
 
 fn close_docks(tab: &str, keep: Option<&str>) -> Result<()> {
@@ -144,44 +145,64 @@ fn close_docks(tab: &str, keep: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Moves a pane; where it is now, by its id.
+fn move_pane(pane: &str, to: Value) -> Result<String> {
+    let moved = call("pane.move", json!({ "pane_id": pane, "focus": false, "destination": to }))?["move_result"].take();
+    match moved["changed"] == true {
+        true => Ok(moved["pane"]["pane_id"].as_str().unwrap_or(pane).to_string()),
+        false => Err(format!("pane.move: {pane} stayed where it was")),
+    }
+}
+
 fn open_dock(tab: &str) -> Result<()> {
-    let (panes, area) = geometry(tab)?;
-    let Some((target, over)) = bottom_left(&panes, area) else { return Ok(()) };
+    let layout = tree(tab)?;
+    let (rects, _) = geometry(&layout["root"])?;
+    let under = bottom(&layout["root"], &rects, 3 * rows() as i64);
+    // a pane that steps out loses its tab's focus, and giving it back brings
+    // the tab into view: behind another, such a tab waits until it is visited
+    let steps_out = walk(under).iter().skip(1).any(|p| p["pane_id"] == layout["focused_pane_id"]);
+    if steps_out && call("tab.get", json!({ "tab_id": tab }))?["tab"]["focused"] != true {
+        return Ok(());
+    }
+    let mut panes = walk(under).into_iter().filter_map(|p| p["pane_id"].as_str());
+    let Some(first) = panes.next() else { return Ok(()) };
     // a pane opens at half its neighbor, and a tab full of programs redraws at
     // that size; a move takes a ratio, so the dock starts in a tab of its own
     // behind this one and comes in at its height
-    let workspace = tab.split(':').next();
     let opened = call(
         "plugin.pane.open",
-        json!({ "plugin_id": "herdr-pacer", "entrypoint": "dock", "placement": "tab", "workspace_id": workspace, "focus": false }),
+        json!({ "plugin_id": "herdr-pacer", "entrypoint": "dock", "placement": "tab", "workspace_id": tab.split(':').next(), "focus": false }),
     )?;
-    let dock = opened["plugin_pane"]["pane"]["pane_id"].as_str().unwrap_or_default().to_string();
-    let to = json!({ "type": "tab", "tab_id": tab, "target_pane_id": target, "split": "down", "ratio": dock_ratio(rows(), over.h) });
-    let moved = call("pane.move", json!({ "pane_id": dock, "focus": false, "destination": to }));
-    if !moved.as_ref().is_ok_and(|m| m["move_result"]["changed"] == true) {
-        call("pane.close", json!({ "pane_id": dock }))?; // the tab went meanwhile: no dock left on its own
-        return moved.map(drop);
+    let dock = opened["plugin_pane"]["pane"]["pane_id"].as_str().unwrap_or_default();
+    let beside = |target: &str, split: Value, ratio: Value| json!({ "type": "tab", "tab_id": tab, "target_pane_id": target, "split": split, "ratio": ratio });
+    let mut at = HashMap::from([(first.to_string(), first.to_string())]);
+    at.extend(panes.filter_map(|p| Some((p.to_string(), move_pane(p, json!({ "type": "new_tab" })).ok()?))));
+    let mut done = move_pane(dock, beside(first, json!("down"), json!(dock_ratio(rows(), height(under, &rects))))).map(drop);
+    if done.is_err() {
+        let _ = call("pane.close", json!({ "pane_id": dock })); // no dock left on its own
     }
-    for _ in 0..8 {
-        let (panes, area) = geometry(tab)?;
-        let Some((beside, above, share)) = widen_step(&panes, area, &dock) else { break };
-        let bounced = call("pane.move", json!({ "pane_id": beside, "destination": { "type": "new_tab" }, "focus": false }))?;
-        call(
-            "pane.move",
-            json!({ "pane_id": bounced["move_result"]["pane"]["pane_id"], "focus": false,
-                    "destination": { "type": "tab", "tab_id": tab, "target_pane_id": above, "split": "right", "ratio": share } }),
-        )?;
+    // whatever came of the dock, everyone goes back
+    for (pane, target, split, ratio) in rebuild(under, &at) {
+        done = move_pane(&pane, beside(&target, split, ratio)).map(drop).and(done);
     }
-    size(tab)
+    if steps_out {
+        call("pane.focus", json!({ "pane_id": layout["focused_pane_id"] }))?;
+    }
+    done
 }
 
-/// Gives the dock its height, when it spans the tab as the root split's bottom.
+/// Gives the dock its height, where it is the last of the tab's rows.
 fn size(tab: &str) -> Result<()> {
-    let root_node = tree(tab)?["root"].take();
+    let layout = tree(tab)?;
+    let (rects, _) = geometry(&layout["root"])?;
     let own_root = root().to_string_lossy().into_owned();
-    if root_node["type"] == "split" && root_node["direction"] == "down" && is_dock(&root_node["second"], &own_root) {
-        let (_, area) = geometry(tab)?;
-        call("layout.set_split_ratio", json!({ "tab_id": tab, "path": [], "ratio": dock_ratio(rows(), area.h) }))?;
+    let (mut node, mut path) = (&layout["root"], vec![]);
+    while is_split(node, "down") {
+        if is_dock(&node["second"], &own_root) {
+            return call("layout.set_split_ratio", json!({ "tab_id": tab, "path": path, "ratio": dock_ratio(rows(), height(node, &rects)) })).map(drop);
+        }
+        node = &node["second"];
+        path.push(true); // the second half
     }
     Ok(())
 }
@@ -220,30 +241,44 @@ fn ensure(tab: &str) -> Result<()> {
     if !found.is_empty() && panes.len() == 1 {
         return Ok(()); // the dock is the tab's only pane
     }
-    let (rects, area) = geometry(tab)?;
+    let (rects, area) = geometry(&layout["root"])?;
     let live = |id: &str| panes.iter().any(|p| p["pane_id"] == id && p["command"].is_array());
-    let keep = found.iter().copied().find(|d| live(d) && full_width(&rects, area, d));
+    let keep = found.iter().copied().find(|d| live(d) && rects.get(*d).is_some_and(|r| r.w >= area.w));
     if found.len() > keep.is_some() as usize {
         close_docks(tab, keep)?; // restored shells, duplicates
     }
     if keep.is_none() {
-        let focused = layout["focused_pane_id"].as_str().unwrap_or_default().to_string();
         open_dock(tab)?;
-        if tree(tab)?["focused_pane_id"] != focused.as_str() {
-            call("pane.focus", json!({ "pane_id": focused }))?;
-        }
     }
     Ok(())
 }
 
-/// Hides the dock in every tab, or brings it back in the current one (the
-/// others dock as they are visited).
+/// Docks every tab it can from here, the one in view first, so none moves when
+/// it is visited.
+/// A tab opened meanwhile found the lock taken, so the list is read again.
+fn ensure_all() -> Result<()> {
+    let mut seen: Vec<String> = vec![];
+    loop {
+        let mut next = tabs()?;
+        next.retain(|t| !seen.iter().any(|s| t["tab_id"] == s.as_str()));
+        if next.is_empty() {
+            return Ok(());
+        }
+        next.sort_by_key(|t| t["focused"] != true);
+        for id in next.iter().filter_map(|t| t["tab_id"].as_str()) {
+            let _ = ensure(id); // one tab that will not take it leaves the others theirs
+            seen.push(id.into());
+        }
+    }
+}
+
+/// Hides the dock in every tab, or brings it back in all of them.
 pub fn toggle() -> Result<()> {
     let _lock = crate::usage::lock("dock.lock", true);
     let hide = !hidden();
     settings::save(&settings::Settings { hidden: hide, ..settings::load() }).inspect_err(|e| toast("herdr-pacer settings not saved", e))?;
     if !hide {
-        return focused_tab()?.map_or(Ok(()), |tab| ensure(&tab));
+        return ensure_all();
     }
     // the tab we run from goes last: its dock may be the caller (the ✕ button),
     // and closing that pane ends this process
@@ -256,8 +291,8 @@ pub fn toggle() -> Result<()> {
     Ok(())
 }
 
-/// Closes every dock and docks the current tab again, so an upgrade replaces
-/// docks still running an older build. False when the dock is hidden.
+/// Closes every dock and docks the tabs again, so an upgrade replaces docks
+/// still running an older build. False when the dock is hidden.
 pub fn restart() -> Result<bool> {
     let _lock = crate::usage::lock("dock.lock", true);
     for tab in tabs()? {
@@ -266,38 +301,48 @@ pub fn restart() -> Result<bool> {
     if hidden() {
         return Ok(false);
     }
-    focused_tab()?.map_or(Ok(()), |tab| ensure(&tab))?;
-    Ok(true)
+    ensure_all().map(|_| true)
 }
 
-/// The tab and workspace hooks. Focus events come in bursts, so a busy lock
-/// means another copy is already on it.
+/// The tab and workspace hooks, and startup, when a restored session's docks
+/// are shells, all replaced at once. Focus events come in bursts,
+/// so a busy lock means another copy is already on it.
 pub fn ensure_event() -> Result<()> {
     let Some(_lock) = crate::usage::lock("dock.lock", false) else { return Ok(()) };
     if hidden() {
         return Ok(());
     }
-    event_tab()?.map_or(Ok(()), |tab| ensure(&tab))
+    match event_tab() {
+        Some(tab) if std::env::var("HERDR_PLUGIN_EVENT").as_deref() != Ok("startup") => ensure(&tab),
+        _ => ensure_all(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pane(id: &str, x: i64, y: i64, w: i64, h: i64) -> (String, Rect) {
-        (id.into(), Rect { x, y, w, h })
+    fn split(direction: &str, ratio: f64, first: Value, second: Value) -> Value {
+        json!({ "type": "split", "direction": direction, "ratio": ratio, "first": first, "second": second })
+    }
+
+    fn pane(id: &str) -> Value {
+        json!({ "type": "pane", "pane_id": id })
     }
 
     #[test]
-    fn widening_a_bottom_dock() {
-        let area = Rect { x: 0, y: 0, w: 100, h: 40 };
-        let (left, dock, right) = (pane("l", 0, 0, 70, 35), pane("d", 0, 35, 70, 5), pane("r", 70, 0, 30, 40));
-        assert_eq!(bottom_left(&[right.clone(), left.clone(), dock.clone()], area), Some(&dock));
-        assert_eq!(bottom_left(&[right.clone(), left.clone()], area), None);
-        assert_eq!(widen_step(&[left.clone(), dock, right], area, "d"), Some(("r".into(), "l".into(), 0.7)), "the columns keep their widths");
-        let wide = pane("d", 0, 35, 100, 5);
-        assert_eq!(widen_step(&[left, wide.clone()], area, "d"), None);
-        assert!(full_width(&[wide], area, "d"));
+    fn a_layout_is_split_again_as_it_was() {
+        // a | (b over (c | d)), under e
+        let below = split("right", 0.3, pane("a"), split("down", 0.6, pane("b"), split("right", 0.5, pane("c"), pane("d"))));
+        let whole = split("down", 0.2, pane("e"), below.clone());
+        let at = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), i.to_string())).collect::<HashMap<_, _>>();
+        let moves = |ids: &[&str]| rebuild(&below, &at(ids)).into_iter().map(|(p, to, d, r)| format!("{p} {} {to} {r}", d.as_str().unwrap())).collect::<Vec<_>>();
+        assert_eq!(moves(&["a", "b", "c", "d"]), ["b right a 0.3", "c down b 0.6", "d right c 0.5"]);
+        assert_eq!(moves(&["a", "c", "d"]), ["c right a 0.3", "d right c 0.5"], "b closed meanwhile");
+        let rects: HashMap<_, _> = [("e", 0, 8), ("a", 8, 32), ("b", 8, 19), ("c", 27, 13), ("d", 27, 13)].map(|(id, y, h)| (id.to_string(), Rect { y, h, w: 50 })).into();
+        assert_eq!(height(&below, &rects), 32);
+        assert_eq!(bottom(&whole, &rects, 15), &below, "the row above stays out of it");
+        assert_eq!(bottom(&whole, &rects, 33), &whole, "unless the last one is too low");
         assert!((dock_ratio(5.0, 40) - 0.875).abs() < 1e-9 && (dock_ratio(5.0, 80) - 0.9).abs() < 1e-9);
     }
 

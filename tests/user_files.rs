@@ -45,9 +45,15 @@ impl Sandbox {
 
     /// Whether the command succeeded, and what it said.
     fn run(&self, args: &[&str]) -> (bool, String) {
+        self.run_for(args, None)
+    }
+
+    /// As one of Herdr's hooks runs it, for the event named.
+    fn run_for(&self, args: &[&str], hook: Option<&str>) -> (bool, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_herdr-pacer"))
             .args(args)
             .env_clear()
+            .envs(hook.map(|h| ("HERDR_PLUGIN_EVENT", h)))
             .env("HOME", &self.0)
             .env("HERDR_CONFIG_PATH", self.path("config.toml"))
             .env("HERDR_PLUGIN_CONFIG_DIR", self.path("cfg"))
@@ -162,6 +168,46 @@ fn a_subagents_tab_is_forgotten_only_when_herdr_says_it_is_gone() {
     gone.store(true, SeqCst);
     assert!(sandbox.run(&["tree", "sync"]).0);
     assert!(!file.exists());
+}
+
+/// A tab of two panes side by side, focused on the second.
+fn side_by_side(in_view: bool, hook: Option<&str>) -> Vec<Value> {
+    let sandbox = Sandbox::new(&format!("beside-{in_view}-{}", hook.unwrap_or("typed")));
+    sandbox.run(&["migrate"]); // with no Herdr yet: the one-time step is not what is asked about here
+    let asked = sandbox.herdr(move |request| {
+        let pane = |id: &str, x: i64| json!({ "pane_id": id, "rect": { "x": x, "y": 0, "width": 50, "height": 40 } });
+        let leaf = |id: &str| json!({ "type": "pane", "pane_id": id });
+        let result = match request["method"].as_str().unwrap_or_default() {
+            "tab.list" => json!({ "tabs": [{ "tab_id": "w1:t1" }, { "tab_id": "w1:t2", "focused": true }] }),
+            "tab.get" => json!({ "tab": { "focused": in_view } }),
+            "layout.export" => json!({ "layout": { "focused_pane_id": "w1:p2", "root": {
+                "type": "split", "direction": "right", "ratio": 0.7, "first": leaf("w1:p1"), "second": leaf("w1:p2") } } }),
+            "pane.layout" => json!({ "layout": { "area": { "width": 100, "height": 40 }, "panes": [pane("w1:p1", 0), pane("w1:p2", 50)] } }),
+            "plugin.pane.open" => json!({ "plugin_pane": { "pane": { "pane_id": "w1:p3" } } }),
+            "pane.move" => json!({ "move_result": { "changed": true, "pane": { "pane_id": request["params"]["pane_id"] } } }),
+            _ => json!({}),
+        };
+        json!({ "result": result })
+    });
+    assert!(sandbox.run_for(&["ensure"], hook).0);
+    let asked = asked.lock().unwrap().clone();
+    asked.into_iter().filter(|r| ["pane.move", "pane.focus", "plugin.pane.open", "tab.list"].contains(&r["method"].as_str().unwrap())).collect()
+}
+
+#[test]
+fn panes_side_by_side_come_back_as_they_were() {
+    let asked = side_by_side(true, None);
+    let moves: Vec<_> = asked.iter().filter(|r| r["method"] == "pane.move").map(|r| (r["params"]["pane_id"].as_str().unwrap(), &r["params"]["destination"])).collect();
+    assert_eq!(moves.iter().map(|m| m.0).collect::<Vec<_>>(), ["w1:p2", "w1:p3", "w1:p2"], "out, the dock in, and back");
+    assert_eq!(moves[2].1, &json!({ "type": "tab", "tab_id": "w1:t1", "target_pane_id": "w1:p1", "split": "right", "ratio": 0.7 }));
+    assert_eq!(asked.last().unwrap()["params"], json!({ "pane_id": "w1:p2" }), "focused again");
+    assert!(side_by_side(false, None).is_empty(), "behind another tab it is left alone: a focus would bring it into view");
+}
+
+#[test]
+fn startup_docks_every_tab_and_a_hook_only_its_own() {
+    assert!(side_by_side(false, Some("startup")).iter().any(|r| r["method"] == "tab.list"));
+    assert!(!side_by_side(false, Some("tab.focused")).iter().any(|r| r["method"] == "tab.list"));
 }
 
 #[test]

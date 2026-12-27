@@ -249,7 +249,7 @@ pub fn run() -> Result<(), String> {
             let _ = crate::tree::view();
             let _ = crate::tree::sync();
             match dock::restart() {
-                Ok(true) => println!("    usage docked in this tab; other tabs dock as you visit them"),
+                Ok(true) => println!("    usage docked in every tab"),
                 Ok(false) => println!("    the dock is hidden; ctrl+b u brings it back"),
                 Err(e) => println!("    could not dock: {e}"),
             }
