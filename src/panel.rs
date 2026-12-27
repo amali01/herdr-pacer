@@ -17,17 +17,14 @@
 //! them; `<` and `>` (or shift ←→) move the focused one.
 
 use crate::settings::{self, Settings, AGENTS};
+use crate::tui::{DIM, RAIL, RESET, SUBTLE};
 use crate::usage::{self, Style};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::{cursor, execute, terminal};
 use std::io::Write;
 
-const RESET: &str = "\x1b[0m";
-const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
 const FOCUS: &str = "\x1b[7m";
-const SUBTLE: &str = "\x1b[38;2;150;140;160m";
-const RAIL: &str = "\x1b[38;2;70;66;78m";
 const WARN: &str = "\x1b[38;2;255;176;85m";
 const SAMPLE: u32 = 64; // the preview's percentage
 
@@ -347,21 +344,7 @@ mod tests {
     use super::*;
 
     fn visible(screen: &str) -> Vec<String> {
-        screen
-            .split("\r\n")
-            .map(|l| {
-                let mut out = String::new();
-                let mut chars = l.chars();
-                while let Some(c) = chars.next() {
-                    if c == '\x1b' {
-                        chars.by_ref().find(|c| c.is_ascii_alphabetic());
-                    } else {
-                        out.push(c);
-                    }
-                }
-                out
-            })
-            .collect()
+        screen.split("\r\n").map(crate::tui::visible).collect()
     }
 
     #[test]

@@ -15,9 +15,9 @@ pub fn run() -> Result<(), String> {
     let (log, meta, parent, me) = (var("PACER_SUBAGENT_LOG")?, var("PACER_SUBAGENT_META")?, var("PACER_SUBAGENT_PARENT")?, var("HERDR_PANE_ID")?);
     let (mut read, mut named, mut shown, mut tasked, mut placed) = (0u64, None::<String>, None, false, String::new());
     // an agent in Herdr's list
-    call("pane.report_agent", json!({ "pane_id": me, "source": "herdr-pacer", "agent": "claude", "state": "working" })).map_err(|e| e.to_string())?;
+    call("pane.report_agent", json!({ "pane_id": me, "source": "herdr-pacer", "agent": "claude", "state": "working" }))?;
     // known as a subagent from the first moment, so hiding them takes it too
-    crate::herdr::report_tokens(&me, json!({ "pacer_sub": "1" }), None).map_err(|e| e.to_string())?;
+    crate::herdr::report_tokens(&me, json!({ "pacer_sub": "1" }), None)?;
     loop {
         let summary: Value = std::fs::read_to_string(&meta).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         // named by its task, its type until Claude writes the task down; a
@@ -52,7 +52,7 @@ pub fn run() -> Result<(), String> {
                 }
                 let pct = context(&entry, summary["model"].as_str().unwrap_or_default());
                 if pct.is_some() && pct != shown {
-                    let _ = crate::context::report(&me, pct, 21_600_000);
+                    let _ = crate::context::report(&me, pct, crate::context::ttl());
                     shown = pct;
                 }
                 line.clear();

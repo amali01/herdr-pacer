@@ -20,11 +20,11 @@ use crossterm::{cursor, execute, terminal};
 use std::io::Write;
 use std::time::Duration;
 
-const RESET: &str = "\x1b[0m";
-const DIM: &str = "\x1b[2m";
+pub const RESET: &str = "\x1b[0m";
+pub const DIM: &str = "\x1b[2m";
 const WHITE: &str = "\x1b[38;2;235;225;235m";
-const SUBTLE: &str = "\x1b[38;2;150;140;160m";
-const RAIL: &str = "\x1b[38;2;70;66;78m";
+pub const SUBTLE: &str = "\x1b[38;2;150;140;160m";
+pub const RAIL: &str = "\x1b[38;2;70;66;78m";
 
 /// cc-pacer's palette, so a window looks the same in both pacers.
 fn color(pct: u32, s: &Settings) -> String {
@@ -323,6 +323,25 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
     }
 }
 
+/// What a line shows, its escape codes left out.
+#[cfg(test)]
+pub fn visible(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,23 +355,6 @@ mod tests {
         assert_eq!(color(80, &s), "\x1b[38;2;10;11;15m", "crit at 75");
         assert_eq!(color(60, &Settings::default()), "\x1b[38;2;255;176;85m", "defaults unchanged: warn");
         assert_eq!(color(75, &Settings::default()), "\x1b[38;2;230;200;0m", "defaults unchanged: hot");
-    }
-
-    fn visible(s: &str) -> String {
-        let mut out = String::new();
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' {
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
     }
 
     fn row(provider: &str, window: &str, pct: u32) -> Row {

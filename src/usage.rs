@@ -290,6 +290,19 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
+/// An XDG base directory, or its place under the home directory.
+pub fn xdg(var: &str, default: &str) -> PathBuf {
+    std::env::var_os(var).map_or_else(|| home().join(default), PathBuf::from)
+}
+
+/// A lock on a file of the state directory, held until dropped; None when it
+/// is taken (not `blocking`) or cannot be made.
+pub fn lock(name: &str, blocking: bool) -> Option<File> {
+    let file = File::create(state_dir().join(name)).ok()?;
+    if blocking { file.lock().ok()? } else { file.try_lock().ok()? }
+    Some(file)
+}
+
 fn on_path(bin: &str) -> Option<PathBuf> {
     if bin.contains('/') {
         return Path::new(bin).is_file().then(|| bin.into());
@@ -725,11 +738,7 @@ pub fn state_dir() -> PathBuf {
     let dir = std::env::var_os("HERDR_PACER_STATE_DIR")
         .or_else(|| std::env::var_os("HERDR_PLUGIN_STATE_DIR"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("XDG_STATE_HOME")
-                .map_or_else(|| home().join(".local/state"), PathBuf::from)
-                .join("herdr/plugins/herdr-pacer")
-        });
+        .unwrap_or_else(|| xdg("XDG_STATE_HOME", ".local/state").join("herdr/plugins/herdr-pacer"));
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -780,10 +789,7 @@ pub fn fetch(force: bool) {
         return;
     }
     let state = state_dir();
-    let Ok(lock) = File::create(state.join("usage.lock")) else { return };
-    if lock.try_lock().is_err() {
-        return;
-    }
+    let Some(lock) = lock("usage.lock", false) else { return };
     let rows: Vec<Row> = [codex(), claude(&state), opencode_go()].concat();
     let json: Vec<Value> = rows
         .iter()

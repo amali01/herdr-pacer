@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 pub const AGENTS: [(&str, &str); 3] = [("openai-codex", "Codex"), ("claude", "Claude"), ("opencode-go", "OpenCode")];
 pub const WINDOWS: [(&str, &str); 3] = [("5h", "5h"), ("week", "Weekly"), ("month", "Monthly")];
-/// Sidebar metrics: settings key, token prefix, row label.
-pub const METRICS: [(&str, &str, &str); 3] = [("context", "ctx", "ctx"), ("5h", "5h", "5h"), ("week", "wk", "wk")];
+/// Sidebar metrics: settings key, and the token prefix that is the row label too.
+pub const METRICS: [(&str, &str); 3] = [("context", "ctx"), ("5h", "5h"), ("week", "wk")];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -77,11 +77,7 @@ impl Default for Settings {
 }
 
 pub fn dir() -> PathBuf {
-    std::env::var_os("HERDR_PLUGIN_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"), PathBuf::from)
-            .join("herdr/plugins/config/herdr-pacer")
-    })
+    std::env::var_os("HERDR_PLUGIN_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| crate::usage::xdg("XDG_CONFIG_HOME", ".config").join("herdr/plugins/config/herdr-pacer"))
 }
 
 pub fn path() -> PathBuf {

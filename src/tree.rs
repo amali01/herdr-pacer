@@ -115,7 +115,6 @@ fn layout(nodes: &[Node]) -> Vec<Place> {
             for (k, &c) in kids.iter().enumerate().rev() {
                 stack.push((c, Some(n), cont.clone(), Some(k + 1 == kids.len()), format!("{key}.{c:04}")));
             }
-            // under the name: a root's starts where Herdr starts the row
             // its own line runs down from its circle when anything hangs under it
             let rail = match kids.is_empty() {
                 true => cont.clone(),
@@ -226,8 +225,7 @@ fn ui(key: &str) -> Option<toml_edit::Item> {
 /// Redraws every agent's place in the tree, reporting only what changed.
 pub fn sync() -> herdr::Result<()> {
     // one run at a time, so an older snapshot never lands after a newer one
-    let lock = std::fs::File::create(crate::usage::state_dir().join("tree.lock")).ok();
-    let _held = lock.as_ref().map(|f| f.lock());
+    let _held = crate::usage::lock("tree.lock", true);
     let list = |method: &str, key: &str| call(method, json!({})).map(|r| r[key].as_array().cloned().unwrap_or_default());
     let text = |a: &Value, k: &str| a[k].as_str().filter(|s| !s.is_empty()).map(String::from);
     let agents = list("agent.list", "agents")?;
@@ -362,8 +360,7 @@ pub fn subagent(event: &str) -> Result<(), String> {
     {
         // parallel subagents start together: one at a time, so they share
         // one subagents tab and one file
-        let lock = std::fs::File::create(crate::usage::state_dir().join("subagents.lock")).ok();
-        let _held = lock.as_ref().map(|f| f.lock());
+        let _held = crate::usage::lock("subagents.lock", true);
         let mut subs = subs_of(&pane);
         if !on() && (start || !subs.contains_key(id)) {
             return Ok(());
@@ -388,7 +385,7 @@ pub fn subagent(event: &str) -> Result<(), String> {
             let _ = call("pane.close", json!({ "pane_id": view }));
         }
     };
-    sync().map_err(|e| e.to_string())
+    sync()
 }
 
 /// The pane of a subagent that a pane's Claude runs, while it has one.
@@ -489,7 +486,7 @@ pub fn toggle_subagents() -> herdr::Result<()> {
         false => std::fs::remove_file(hidden_file()),
     };
     let hide = !subagents_hidden();
-    flip(hide).map_err(|e| herdr::Error(format!("{}: {e}", hidden_file().display())))?;
+    flip(hide).map_err(|e| format!("{}: {e}", hidden_file().display()))?;
     // what Herdr shows and what is saved stay the same: undone when Herdr says no
     if let Err(e) = view() {
         let _ = flip(!hide);
@@ -527,8 +524,7 @@ fn mode_text((priority, hidden): (bool, bool)) -> String {
 /// either way leaves Claude's subagents out while they are hidden.
 pub fn view() -> herdr::Result<()> {
     // one at a time, and the mode set is the mode kept, read once
-    let lock = std::fs::File::create(crate::usage::state_dir().join("view.lock")).ok();
-    let _held = lock.as_ref().map(|f| f.lock());
+    let _held = crate::usage::lock("view.lock", true);
     let mode = view_mode();
     let set = view_set(mode);
     if set.is_ok() {

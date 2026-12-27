@@ -11,11 +11,7 @@ const TOGGLE: &str = "herdr-pacer.dock-toggle";
 const SUBAGENTS: &str = "herdr-pacer.subagents-toggle";
 
 pub(crate) fn config_path() -> PathBuf {
-    std::env::var_os("HERDR_CONFIG_PATH").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"), PathBuf::from)
-            .join("herdr/config.toml")
-    })
+    std::env::var_os("HERDR_CONFIG_PATH").map(PathBuf::from).unwrap_or_else(|| crate::usage::xdg("XDG_CONFIG_HOME", ".config").join("herdr/config.toml"))
 }
 
 /// The table at `path`, made when missing. An inline one becomes a table of
@@ -167,7 +163,7 @@ fn put_tabbar(doc: &mut DocumentMut, keys: &[&str], exe: Option<&std::path::Path
     let mut entries = ui.get("tab_bar_right").and_then(Item::as_array).cloned().unwrap_or_default();
     entries.retain(|e| !is_ours(e));
     if let Some(exe) = exe.filter(|_| !keys.is_empty()) {
-        let bin = format!("'{}'", exe.to_string_lossy().replace('\'', r"'\''"));
+        let bin = context::quote(&exe.to_string_lossy());
         for key in keys {
             let mut entry = toml_edit::InlineTable::new();
             entry.insert("type", "command".into());
@@ -228,7 +224,7 @@ fn rewrite(change: impl FnOnce(&mut DocumentMut) -> Result<bool, String>) -> Res
     if change(&mut doc)? {
         context::backup(&path);
         std::fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
-        herdr::call("server.reload_config", json!({})).map_err(|e| e.to_string())?;
+        herdr::call("server.reload_config", json!({}))?;
     }
     Ok(())
 }

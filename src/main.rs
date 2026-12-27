@@ -55,9 +55,9 @@ fn main() {
         Some("tabbar") => tabbar::run(args.get(1).map_or("", String::as_str)),
         Some("ensure") => {
             upgrade::migrate(false);
-            dock::run("ensure").unwrap_or_else(|e| fail(e.to_string()))
+            dock::ensure_event().unwrap_or_else(fail)
         }
-        Some("toggle") => dock::run("toggle").unwrap_or_else(|e| fail(e.to_string())),
+        Some("toggle") => dock::toggle().unwrap_or_else(fail),
         Some("statusline") => std::process::exit(context::statusline()),
         Some("claude-hook") => match context::claude_hook(args.get(1).map_or("status", String::as_str)) {
             Ok(out) => println!("{out}"),
@@ -68,11 +68,11 @@ fn main() {
             context::panes(&args[1..]).unwrap_or_else(fail)
         }
         Some("tree") => match args.get(1).map(String::as_str) {
-            Some("sync") => tree::sync().unwrap_or_else(|e| fail(e.to_string())),
-            Some("view") => tree::view().unwrap_or_else(|e| fail(e.to_string())),
+            Some("sync") => tree::sync().unwrap_or_else(fail),
+            Some("view") => tree::view().unwrap_or_else(fail),
             _ => fail("usage: herdr-pacer tree sync | view".into()),
         },
-        Some("subagents") if args.get(1).map(String::as_str) == Some("toggle") => tree::toggle_subagents().unwrap_or_else(|e| fail(e.to_string())),
+        Some("subagents") if args.get(1).map(String::as_str) == Some("toggle") => tree::toggle_subagents().unwrap_or_else(fail),
         Some("subview") => subview::run().unwrap_or_else(fail),
         Some("subagent") => tree::subagent(args.get(1).map_or("", String::as_str)).unwrap_or_else(fail),
         Some("fetch") => usage::fetch(true),

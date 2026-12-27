@@ -6,10 +6,9 @@
 //! and splitting it back next to the pane above — pane.move keeps their
 //! processes. Whether it is hidden lives in settings.json.
 
-use crate::herdr::{self, call, Result};
+use crate::herdr::{call, Result};
 use crate::settings;
 use serde_json::{json, Value};
-use std::fs::File;
 use std::path::PathBuf;
 
 const MARK: &str = "herdr-pacer\" dock"; // how a live dock is told from other panes
@@ -18,10 +17,6 @@ const FLOOR: f64 = 0.1; // herdr clamps every split ratio to 0.1..0.9
 
 fn hidden() -> bool {
     settings::load().hidden
-}
-
-fn set_hidden(value: bool) -> Result<()> {
-    settings::save(&settings::Settings { hidden: value, ..settings::load() }).map_err(herdr::Error)
 }
 
 /// The dock's height: its border, a title row, and a row per window shown.
@@ -126,10 +121,7 @@ fn focused_tab() -> Result<Option<String>> {
 }
 
 fn event_tab() -> Result<Option<String>> {
-    let event: Value = std::env::var("HERDR_PLUGIN_EVENT_JSON")
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null);
+    let event = crate::herdr::event();
     let data = if event["data"].is_object() { &event["data"] } else { &event };
     let tab = data["tab_id"].as_str().or(data["tab"]["tab_id"].as_str()).map(String::from);
     match tab.or_else(|| std::env::var("HERDR_TAB_ID").ok()) {
@@ -186,13 +178,13 @@ fn size(tab: &str) -> Result<()> {
 /// Takes out a dock that a tab's first event put in before the tab was known
 /// as a subagents tab; after the dock hooks, which wait their turn.
 pub fn keep_out(tab: &str) -> Result<()> {
-    let _lock = lock(true);
+    let _lock = crate::usage::lock("dock.lock", true);
     close_docks(tab, None)
 }
 
 /// Resizes every dock to the windows now shown, after a settings change.
 pub fn resize_all() -> Result<()> {
-    let _lock = lock(true);
+    let _lock = crate::usage::lock("dock.lock", true);
     for tab in tabs()? {
         let _ = size(tab["tab_id"].as_str().unwrap_or_default());
     }
@@ -236,9 +228,10 @@ fn ensure(tab: &str) -> Result<()> {
 /// Hides the dock in every tab, or brings it back in the current one (the
 /// others dock as they are visited).
 pub fn toggle() -> Result<()> {
-    let _lock = lock(true);
-    set_hidden(!hidden())?;
-    if !hidden() {
+    let _lock = crate::usage::lock("dock.lock", true);
+    let hide = !hidden();
+    settings::save(&settings::Settings { hidden: hide, ..settings::load() })?;
+    if !hide {
         return focused_tab()?.map_or(Ok(()), |tab| ensure(&tab));
     }
     // the tab we run from goes last: its dock may be the caller (the ✕ button),
@@ -255,7 +248,7 @@ pub fn toggle() -> Result<()> {
 /// Closes every dock and docks the current tab again, so an upgrade replaces
 /// docks still running an older build. False when the dock is hidden.
 pub fn restart() -> Result<bool> {
-    let _lock = lock(true);
+    let _lock = crate::usage::lock("dock.lock", true);
     for tab in tabs()? {
         close_docks(tab["tab_id"].as_str().unwrap_or_default(), None)?;
     }
@@ -269,28 +262,11 @@ pub fn restart() -> Result<bool> {
 /// The tab and workspace hooks. Focus events come in bursts, so a busy lock
 /// means another copy is already on it.
 pub fn ensure_event() -> Result<()> {
-    let Some(_lock) = lock(false) else { return Ok(()) };
+    let Some(_lock) = crate::usage::lock("dock.lock", false) else { return Ok(()) };
     if hidden() {
         return Ok(());
     }
     event_tab()?.map_or(Ok(()), |tab| ensure(&tab))
-}
-
-fn lock(blocking: bool) -> Option<File> {
-    let file = File::create(crate::usage::state_dir().join("dock.lock")).ok()?;
-    match blocking {
-        true => file.lock().ok()?,
-        false => file.try_lock().ok()?,
-    }
-    Some(file)
-}
-
-pub fn run(command: &str) -> herdr::Result<()> {
-    match command {
-        "ensure" => ensure_event(),
-        "toggle" => toggle(),
-        _ => unreachable!(),
-    }
 }
 
 #[cfg(test)]

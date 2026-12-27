@@ -37,9 +37,7 @@ fn leftovers(state: &Path) -> Vec<PathBuf> {
 
 /// Where builds before 0.7.1 kept state outside Herdr.
 fn old_state_dir() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state"), PathBuf::from)
-        .join("herdr-pacer")
+    usage::xdg("XDG_STATE_HOME", ".local/state").join("herdr-pacer")
 }
 
 /// Deletes the old files and the old state directory; dock.json moves into
@@ -71,10 +69,7 @@ pub fn migrate(force: bool) {
     if !force && fs::read_to_string(stamp()).is_ok_and(|s| s.trim() == now) {
         return;
     }
-    let Ok(lock) = fs::File::create(usage::state_dir().join("upgrade.lock")) else { return };
-    if lock.try_lock().is_err() {
-        return; // another hook is on it
-    }
+    let Some(_lock) = usage::lock("upgrade.lock", false) else { return }; // another hook is on it
     // one that finished while this hook waited to start has done it all
     if !force && fs::read_to_string(stamp()).is_ok_and(|s| s.trim() == now) {
         return;

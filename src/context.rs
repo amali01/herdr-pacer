@@ -100,7 +100,7 @@ fn group(prefix: &str, colors: &[String; 4]) -> String {
 /// window's, none while all are fine. Labels in superscript, so it fits
 /// after the tree's lines.
 fn line_tokens(lines: &str, pcts: [Option<u32>; 3], s: &Settings) -> Map<String, Value> {
-    let parts: Vec<String> = METRICS.iter().zip(pcts).filter_map(|(m, p)| Some(format!("{}{}", crate::tree::tiny(m.2), p?))).collect();
+    let parts: Vec<String> = METRICS.iter().zip(pcts).filter_map(|(m, p)| Some(format!("{}{}", crate::tree::tiny(m.1), p?))).collect();
     let worst = pcts.iter().flatten().max().map(|&p| usage::bucket(p, &s.levels)).filter(|_| !parts.is_empty());
     // as on the bar rows: lines with no line in them are only an indent
     let (text, lines) = match lines.contains('│') {
@@ -136,6 +136,11 @@ pub fn rows_toml(s: &Settings, palette: &crate::theme::Palette) -> String {
 }
 
 // ── reporting ──
+
+/// How long a bar outlives its last report, in milliseconds: six hours.
+pub fn ttl() -> u64 {
+    env_u64("HERDR_PACER_CTX_TTL_MS", 21_600_000)
+}
 
 fn ctx_cache() -> PathBuf {
     usage::state_dir().join("context.json")
@@ -218,26 +223,25 @@ fn pane_agent(rows: &[usage::Row], agent: &str, account: &str) -> Option<usage::
 }
 
 /// This pane's 5h and weekly bars, from the usage cache for its agent's account.
-pub fn report_usage(pane: &str, agent: &str, account: &str, s: &Settings, rows: &[usage::Row]) -> herdr::Result<()> {
+pub fn report_usage(pane: &str, agent: &str, account: &str, s: &Settings, rows: &[usage::Row], lines: &str) -> herdr::Result<()> {
     let found = pane_agent(rows, agent, account);
     let mut map = Map::new();
     let five = found.as_ref().and_then(|a| a.five.as_ref()).map(|w| w.pct).filter(|_| s.metrics[1]);
     let week = found.as_ref().and_then(|a| a.week.as_ref()).map(|w| w.pct).filter(|_| s.metrics[2]);
-    let lines = tree_lines(pane);
     if s.one_line {
         // reported after the context bar, whose number it reads back
-        map = line_tokens(&lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s);
+        map = line_tokens(lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s);
     } else {
         let width = crate::tree::width();
-        map.extend(tokens(1, five, s, &lines, width));
-        map.extend(tokens(2, week, s, &lines, width));
+        map.extend(tokens(1, five, s, lines, width));
+        map.extend(tokens(2, week, s, lines, width));
     }
     let mut params = json!({ "tokens": map });
     match account_label(agent, account, found.as_ref()) {
         Some(label) => params["display_agent"] = json!(label),
         None => params["clear_display_agent"] = json!(true),
     }
-    herdr::report_metadata(pane, params, Some(env_u64("HERDR_PACER_CTX_TTL_MS", 21_600_000)))
+    herdr::report_metadata(pane, params, Some(ttl()))
 }
 
 /// The sidebar's agent row names a second account the way the dock does
@@ -277,11 +281,12 @@ pub fn redraw(pane: &str, agent: &str) {
 fn draw(pane: &str, agent: &str, s: &Settings, rows: &[usage::Row]) {
     // the account file belongs to the pane's last Claude session, not to a codex after it
     let account = if agent == "claude" { pane_account(pane) } else { String::new() };
+    let lines = tree_lines(pane);
     if !s.one_line {
-        let ctx = tokens(0, recalled(pane).filter(|_| s.metrics[0]), s, &tree_lines(pane), crate::tree::width());
-        let _ = herdr::report_tokens(pane, Value::Object(ctx), Some(21_600_000));
+        let ctx = tokens(0, recalled(pane).filter(|_| s.metrics[0]), s, &lines, crate::tree::width());
+        let _ = herdr::report_tokens(pane, Value::Object(ctx), Some(ttl()));
     }
-    let _ = report_usage(pane, agent, &account, s, rows);
+    let _ = report_usage(pane, agent, &account, s, rows, &lines);
 }
 
 // ── claude: a pass-through statusLine ──
@@ -321,7 +326,7 @@ pub fn statusline() -> i32 {
         if pct.is_some() {
             let _ = report(&pane, pct, env_u64("HERDR_PACER_CTX_TTL_MS", 300_000)); // the line refreshes every minute
         }
-        let _ = report_usage(&pane, "claude", &account, &settings::load(), &fresh.unwrap_or_else(usage::load));
+        let _ = report_usage(&pane, "claude", &account, &settings::load(), &fresh.unwrap_or_else(usage::load), &tree_lines(&pane));
     }
     code
 }
@@ -348,7 +353,7 @@ fn settings_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -376,14 +381,12 @@ fn wrapped_inner(command: &str) -> Option<String> {
     }
 }
 
-/// A timestamped copy next to `path`, keeping only the newest three.
 /// Writes a Claude settings file read as `read`: a backup first, then the new
 /// text whole, swapped in, never half written. A link (one settings file
 /// shared by several config dirs) is followed, and stays a link. A file that
 /// changed since it was read is left alone: Claude or the user saved it
 /// meanwhile, and writing ours would lose that. The backup, if one was made.
 fn save_settings(path: &std::path::Path, read: &str, body: &str) -> Result<Option<PathBuf>, String> {
-    use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let real = resolve(path).ok_or_else(|| fail(&"a chain of links too long, or a loop; nothing written"))?;
@@ -440,6 +443,7 @@ fn resolve(path: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
+/// A timestamped copy next to `path`, keeping only the newest three.
 pub fn backup(path: &std::path::Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
     let copy = path.with_file_name(format!("{name}.bak-{}", usage::now()));
@@ -609,13 +613,10 @@ fn sqlite(db: &str, query: &str, json_mode: bool) -> Option<String> {
 }
 
 fn opencode_pct(cwd: &str) -> Option<u32> {
-    let xdg = |var: &str, rel: &str| {
-        std::env::var(var).unwrap_or_else(|_| format!("{}/{rel}", std::env::var("HOME").unwrap_or_default()))
-    };
     let db = std::env::var("HERDR_PACER_OPENCODE_DB")
-        .unwrap_or_else(|_| format!("{}/opencode/opencode.db", xdg("XDG_DATA_HOME", ".local/share")));
+        .unwrap_or_else(|_| usage::xdg("XDG_DATA_HOME", ".local/share").join("opencode/opencode.db").to_string_lossy().into_owned());
     let models = std::env::var("HERDR_PACER_OPENCODE_MODELS")
-        .unwrap_or_else(|_| format!("{}/opencode/models.json", xdg("XDG_CACHE_HOME", ".cache")));
+        .unwrap_or_else(|_| usage::xdg("XDG_CACHE_HOME", ".cache").join("opencode/models.json").to_string_lossy().into_owned());
     let sq = |s: &str| s.replace('\'', "''");
     let session = sqlite(
         &db,
@@ -650,16 +651,16 @@ fn update_pane(pane: &str, agent: Option<&str>) {
         Some("opencode") => info.and_then(|i| i["foreground_cwd"].as_str().or(i["cwd"].as_str())).and_then(opencode_pct),
         _ => return, // claude reports its own; others have none
     };
-    let _ = report(pane, pct, env_u64("HERDR_PACER_CTX_TTL_MS", 21_600_000));
+    let _ = report(pane, pct, ttl());
     usage::fetch(false); // the 5h and weekly bars stay fresh while the dock is hidden
-    let _ = report_usage(pane, agent.as_deref().unwrap_or(""), "", &settings::load(), &usage::load());
+    let _ = report_usage(pane, agent.as_deref().unwrap_or(""), "", &settings::load(), &usage::load(), &tree_lines(pane));
 }
 
 /// sweep | pane <id> [agent] | event
 pub fn panes(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str).unwrap_or("sweep") {
         "sweep" => {
-            let list = call("agent.list", json!({})).map_err(|e| e.to_string())?;
+            let list = call("agent.list", json!({}))?;
             for a in list["agents"].as_array().into_iter().flatten() {
                 if let (Some(pane), Some(agent @ ("codex" | "opencode"))) = (a["pane_id"].as_str(), a["agent"].as_str()) {
                     update_pane(pane, Some(agent));
@@ -668,10 +669,7 @@ pub fn panes(args: &[String]) -> Result<(), String> {
         }
         "pane" => update_pane(args.get(1).ok_or("pane <pane_id> [agent]")?, args.get(2).map(String::as_str)),
         "event" => {
-            let event: Value = std::env::var("HERDR_PLUGIN_EVENT_JSON")
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or(Value::Null);
+            let event = herdr::event();
             let Some(pane) = event["pane_id"].as_str().or(event["data"]["pane_id"].as_str()) else { return Ok(()) };
             // let the TUI repaint before reading it
             let settle: f64 = std::env::var("HERDR_PACER_EVENT_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.5);
