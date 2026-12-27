@@ -6,8 +6,8 @@
 //! token whose value parses as a number, and a bar is braille, so the color
 //! travels in the token name: of pacer_<m>_{ok,warn,hot,crit} exactly one is
 //! reported, carrying the label, the percentage and the used dots, and
-//! config.toml colors each; pacer_<m> is the gray rail. Five tokens a metric
-//! keeps three metrics inside Herdr's 16 tokens a row.
+//! config.toml colors each. All on one line, one token (pacer_use_<level>)
+//! carries every number.
 //!
 //!   ctx 58% ⣤⣤⣤⣤⣤⣤⣀⣀⣀⣀        claude reports its own through `statusline`
 //!   5h   5% ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀        codex from its composer footer, opencode from
@@ -23,43 +23,22 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const BUCKETS: [&str; 4] = ["ok", "warn", "hot", "crit"];
-const RAIL_FG: &str = "#46424e";
 
 fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-/// The tokens of metric `m` (an index into METRICS) at `pct`, or the ones
-/// that clear it (`None`). Without `glue` (stock Herdr) the rail rides in the
-/// used token, in its color, since a separate one would sit behind " · ".
-/// There, with a row per metric, the agent tree's lines lead the row and
-/// fill some of its `width` cells; a bar that would not fit is left out. The
-/// lines are the row's own token, set only beside a number, so a row with
-/// none still hides.
-fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, width: usize) -> Map<String, Value> {
+/// The tokens of metric `m` (an index into METRICS) on a row of its own at
+/// `pct`, or the ones that clear it (`None`). The rail rides in the used
+/// token, in its color, since a separate one would sit behind " · ". The agent
+/// tree's lines lead the row and fill some of its `width` cells; a bar that
+/// would not fit is left out. The lines are the row's own token, set only
+/// beside a number, so a row with none still hides.
+fn tokens(m: usize, pct: Option<u32>, s: &Settings, lines: &str, width: usize) -> Map<String, Value> {
     let prefix = METRICS[m].1;
-    let shown = s.metrics.iter().filter(|&&on| on).count();
-    let rows_cells = env_u64("HERDR_PACER_CTX_CELLS", 10) as usize;
-    // one line has to fit the sidebar: a bar for one metric, a stub for two,
-    // just the numbers for three — glued to the metric before with a braille
-    // blank, which Herdr does not trim the way it trims a space
-    let cells = match (s.one_line, shown) {
-        _ if s.sidebar_style.is_none() => 0,
-        (false, _) | (true, 0..=1) => rows_cells,
-        (true, 2) => 2,
-        _ => 0,
-    };
-    let lead = if glue && s.one_line && s.metrics[..m].contains(&true) { "⠀" } else { "" };
-    let head = |p: u32| {
-        let label = if shown > 1 { METRICS[m].2 } else { "" };
-        let pct = if s.one_line { format!("{p}%") } else { format!("{p:>3}%") };
-        match (label, s.one_line) {
-            ("", _) => pct,
-            (l, true) => format!("{l} {pct}"),
-            (l, false) => format!("{l:<3} {pct}"),
-        }
-    };
-    let in_tree = !glue && !s.one_line;
+    let labeled = s.metrics.iter().filter(|&&on| on).count() > 1;
+    let cells = if s.sidebar_style.is_none() { 0 } else { env_u64("HERDR_PACER_CTX_CELLS", 10) as usize };
+    let head = |p: u32| if labeled { format!("{prefix:<3} {p:>3}%") } else { format!("{p:>3}%") };
     // lines with no line in them are only an indent: it rides in the value, no
     // dot left floating after nothing
     let (indent, lines) = match lines.contains('│') {
@@ -68,29 +47,27 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, glue: bool, lines: &str, wid
     };
     let cells = match pct {
         // the lines, Herdr's " · " after them, the number, a space, the bar
-        Some(p) if in_tree && !lines.is_empty() && lines.chars().count() + 3 + head(p).chars().count() + 1 + cells > width => 0,
-        Some(p) if in_tree && indent.chars().count() + head(p).chars().count() + 1 + cells > width => 0,
+        Some(p) if !lines.is_empty() && lines.chars().count() + 3 + head(p).chars().count() + 1 + cells > width => 0,
+        Some(p) if indent.chars().count() + head(p).chars().count() + 1 + cells > width => 0,
         _ => cells,
     };
     let text = |p: u32, used: &str| {
-        let row = if cells == 0 { format!("{lead}{}", head(p)) } else { format!("{lead}{} {used}", head(p)) };
-        if in_tree { crate::tree::lead(format!("{indent}{row}")) } else { row }
+        let row = if cells == 0 { head(p) } else { format!("{} {used}", head(p)) };
+        crate::tree::lead(format!("{indent}{row}"))
     };
     let mut map = Map::new();
     let bar = pct
         .map(|p| usage::bar(p, cells, s.sidebar_style.unwrap_or(usage::Style::Dots), s.sidebar_size))
-        .map(|(used, rail)| if glue { (used, rail) } else { (used + &rail, String::new()) });
+        .map(|(used, rail)| used + &rail);
     for b in BUCKETS {
         let mine = pct.is_some_and(|p| usage::bucket(p, &s.levels) == b);
         let value = match (&bar, mine) {
-            (Some((used, _)), true) => json!(text(pct.unwrap_or(0), used)),
+            (Some(used), true) => json!(text(pct.unwrap_or(0), used)),
             _ => Value::Null,
         };
         map.insert(format!("pacer_{prefix}_{b}"), value);
     }
-    let rail = bar.map(|(_, rail)| rail).filter(|r| !r.is_empty());
-    map.insert(format!("pacer_{prefix}"), rail.map_or(Value::Null, Value::from));
-    let lines = (in_tree && pct.is_some() && !lines.is_empty()).then(|| lines.to_string());
+    let lines = (pct.is_some() && !lines.is_empty()).then(|| lines.to_string());
     map.insert(format!("pacer_lines_{prefix}"), lines.map_or(Value::Null, Value::from));
     map
 }
@@ -108,21 +85,18 @@ fn legacy() -> Map<String, Value> {
 
 // ── the rows config.toml carries ──
 
-/// A metric's five tokens. After the first metric on one line they are glued
-/// on, and the value brings its own leading blank. A Herdr without `glue`
-/// gets none: it would reject the whole config.toml.
-fn group(prefix: &str, glued: bool, glue: bool, colors: &[String; 4]) -> String {
-    let attr = |on: bool| if glue && on { ", glue = true" } else { "" };
+/// A metric's row: the tree's lines in their own gray token, then a token per
+/// level.
+fn group(prefix: &str, colors: &[String; 4]) -> String {
     let used: Vec<String> = BUCKETS
         .iter()
         .zip(colors)
-        .map(|(b, fg)| format!("{{ token = \"$pacer_{prefix}_{b}\", fg = \"{fg}\"{} }}", attr(glued)))
+        .map(|(b, fg)| format!("{{ token = \"$pacer_{prefix}_{b}\", fg = \"{fg}\" }}"))
         .collect();
-    format!("[{}, {{ token = \"$pacer_{prefix}\", fg = \"{RAIL_FG}\"{} }}]", used.join(", "), attr(true))
+    format!("[\"$pacer_lines_{prefix}\", {}]", used.join(", "))
 }
 
-/// Every metric on one line under an agent, for stock Herdr's one-line
-/// layout: one token, which has one color, so the line takes its fullest
+/// Every metric on one line under an agent, for the one-line layout: one token, which has one color, so the line takes its fullest
 /// window's, none while all are fine. Labels in superscript, so it fits
 /// after the tree's lines.
 fn line_tokens(lines: &str, pcts: [Option<u32>; 3], s: &Settings) -> Map<String, Value> {
@@ -142,7 +116,7 @@ fn line_tokens(lines: &str, pcts: [Option<u32>; 3], s: &Settings) -> Map<String,
 
 /// `[ui.sidebar.agents] rows` for the chosen layout. Rows of metrics that are
 /// switched off stay: Herdr hides a row whose tokens are all unreported.
-pub fn rows_toml(s: &Settings, glue: bool, palette: &crate::theme::Palette) -> String {
+pub fn rows_toml(s: &Settings, palette: &crate::theme::Palette) -> String {
     // the agent tree: its branch, Herdr's own circle, the name as Herdr draws
     // one, then its repo and account in Herdr's gray
     let fg = |c: &Option<String>| c.as_ref().map(|c| format!(", fg = \"{c}\"")).unwrap_or_default();
@@ -150,16 +124,13 @@ pub fn rows_toml(s: &Settings, glue: bool, palette: &crate::theme::Palette) -> S
         "[\"$pacer_branch\", \"state_icon\", {{ token = \"$pacer_name\"{}, bold = true }}, \"$pacer_repo\"]",
         fg(&palette.subtext0)
     )];
-    let groups: Vec<String> = METRICS.iter().enumerate().map(|(i, m)| group(m.1, s.one_line && i > 0, glue, &s.colors)).collect();
-    match (s.one_line, glue) {
-        (true, false) => rows.push(format!(
+    match s.one_line {
+        true => rows.push(format!(
             "[\"$pacer_lines_use\", \"$pacer_use_ok\", {}]",
             [("warn", &palette.peach), ("hot", &palette.yellow), ("crit", &palette.red)].map(|(b, c)| format!("{{ token = \"$pacer_use_{b}\"{} }}", fg(c))).join(", ")
         )),
-        (true, true) => rows.push(format!("[{}]", groups.iter().map(|g| &g[1..g.len() - 1]).collect::<Vec<_>>().join(", "))),
         // stock Herdr: each row leads with the tree's lines, in their own gray token
-        (false, false) => rows.extend(METRICS.iter().zip(&groups).map(|(m, g)| format!("[\"$pacer_lines_{}\", {}", m.1, &g[1..]))),
-        (false, true) => rows.extend(groups),
+        false => rows.extend(METRICS.iter().map(|m| group(m.1, &s.colors))),
     }
     format!("[ui.sidebar.agents]\nrows = [\n{}\n]\n", rows.iter().map(|r| format!("  {r},")).collect::<Vec<_>>().join("\n"))
 }
@@ -216,10 +187,11 @@ fn set_pane_account(pane: &str, account: &str) {
 pub fn report(pane: &str, pct: Option<u32>, ttl_ms: u64) -> herdr::Result<()> {
     remember(pane, pct);
     let s = settings::load();
+    if s.one_line {
+        return Ok(()); // report_usage draws the line, from what is remembered
+    }
     let pct = pct.filter(|_| s.metrics[0]);
-    let glue = herdr::glue();
-    let lines = if glue || s.one_line { String::new() } else { tree_lines(pane) };
-    herdr::report_tokens(pane, Value::Object(tokens(0, pct, &s, glue, &lines, crate::tree::width())), pct.map(|_| ttl_ms))
+    herdr::report_tokens(pane, Value::Object(tokens(0, pct, &s, &tree_lines(pane), crate::tree::width())), pct.map(|_| ttl_ms))
 }
 
 /// The agent tree's lines at the head of a pane's usage rows, as tree.rs
@@ -248,17 +220,17 @@ fn pane_agent(rows: &[usage::Row], agent: &str, account: &str) -> Option<usage::
 /// This pane's 5h and weekly bars, from the usage cache for its agent's account.
 pub fn report_usage(pane: &str, agent: &str, account: &str, s: &Settings, rows: &[usage::Row]) -> herdr::Result<()> {
     let found = pane_agent(rows, agent, account);
-    let (mut map, glue) = (Map::new(), herdr::glue());
+    let mut map = Map::new();
     let five = found.as_ref().and_then(|a| a.five.as_ref()).map(|w| w.pct).filter(|_| s.metrics[1]);
     let week = found.as_ref().and_then(|a| a.week.as_ref()).map(|w| w.pct).filter(|_| s.metrics[2]);
-    let lines = if glue { String::new() } else { tree_lines(pane) };
-    let row_lines = if s.one_line { "" } else { lines.as_str() };
-    for (m, pct) in [(1, five), (2, week)] {
-        map.extend(tokens(m, pct, s, glue, row_lines, crate::tree::width()));
-    }
-    if s.one_line && !glue {
+    let lines = tree_lines(pane);
+    if s.one_line {
         // reported after the context bar, whose number it reads back
-        map.extend(line_tokens(&lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s));
+        map = line_tokens(&lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s);
+    } else {
+        let width = crate::tree::width();
+        map.extend(tokens(1, five, s, &lines, width));
+        map.extend(tokens(2, week, s, &lines, width));
     }
     let mut params = json!({ "tokens": map });
     match account_label(agent, account, found.as_ref()) {
@@ -299,19 +271,16 @@ pub fn report_all() {
 /// Redraws one agent's usage rows when the tree's lines leave them more or
 /// less room: on stock Herdr a bar comes and goes with it.
 pub fn redraw(pane: &str, agent: &str) {
-    if !herdr::glue() {
-        draw(pane, agent, &settings::load(), &usage::load());
-    }
+    draw(pane, agent, &settings::load(), &usage::load());
 }
 
 fn draw(pane: &str, agent: &str, s: &Settings, rows: &[usage::Row]) {
     // the account file belongs to the pane's last Claude session, not to a codex after it
     let account = if agent == "claude" { pane_account(pane) } else { String::new() };
-    let pct = recalled(pane);
-    let glue = herdr::glue();
-    let lines = if glue || s.one_line { String::new() } else { tree_lines(pane) };
-    let ctx = tokens(0, pct.filter(|_| s.metrics[0]), s, glue, &lines, crate::tree::width());
-    let _ = herdr::report_tokens(pane, Value::Object(ctx), Some(21_600_000));
+    if !s.one_line {
+        let ctx = tokens(0, recalled(pane).filter(|_| s.metrics[0]), s, &tree_lines(pane), crate::tree::width());
+        let _ = herdr::report_tokens(pane, Value::Object(ctx), Some(21_600_000));
+    }
     let _ = report_usage(pane, agent, &account, s, rows);
 }
 
@@ -721,33 +690,20 @@ mod tests {
     #[test]
     fn one_bucket_reported_the_rest_cleared() {
         let s = Settings::default();
-        let t = tokens(0, Some(72), &s, true, "", 22);
-        assert_eq!(t["pacer_ctx_hot"], " 72% ⣤⣤⣤⣤⣤⣤⣤");
-        assert_eq!(t["pacer_ctx"], "⣀⣀⣀");
-        assert!(t["pacer_ctx_ok"].is_null() && t["pacer_ctx_crit"].is_null());
-        assert!(tokens(0, None, &s, true, "", 22).values().all(Value::is_null));
-        let rows = Settings { metrics: [true; 3], sidebar_size: 3, ..s.clone() };
-        assert_eq!(tokens(1, Some(100), &rows, true, "", 22)["pacer_5h_crit"], "5h  100% ⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶");
-        assert!(tokens(1, Some(100), &rows, true, "", 22)["pacer_5h"].is_null(), "no rail left at 100%");
-        let line = Settings { one_line: true, ..rows.clone() };
-        assert_eq!(tokens(0, Some(58), &line, true, "", 22)["pacer_ctx_warn"], "ctx 58%");
-        assert_eq!(tokens(2, Some(49), &line, true, "", 22)["pacer_wk_ok"], "⠀wk 49%", "glued on after 5h");
-        assert!(tokens(2, Some(49), &line, true, "", 22)["pacer_wk"].is_null(), "numbers only for three");
-        let two = Settings { metrics: [true, false, true], ..line };
-        assert_eq!(tokens(2, Some(50), &two, true, "", 22)["pacer_wk_warn"], "⠀wk 50% ⣶");
-        // stock Herdr: the rail rides in the used token, no blank to glue with;
-        // with a row per metric, a bar that would not fit after the tree's lines goes
-        assert_eq!(tokens(0, Some(36), &s, false, "│⠀⠀⠀│", 22)["pacer_ctx_ok"], "⠀36%", "5 of lines, 3 of dot, 4 of number, a space: 9 cells left");
-        assert_eq!(tokens(0, Some(36), &s, false, "│⠀⠀⠀", 22)["pacer_ctx_ok"], "⠀36% ⣤⣤⣤⡄⣀⣀⣀⣀⣀⣀", "10 left: the bar fits");
-        assert_eq!(tokens(0, Some(5), &s, false, "", 22)["pacer_ctx_ok"], "⠀ 5% ⡄⣀⣀⣀⣀⣀⣀⣀⣀⣀", "a root's keeps its column");
-        assert_eq!(tokens(0, Some(36), &s, false, "│", 22)["pacer_lines_ctx"], "│");
-        assert!(tokens(0, None, &s, false, "│", 22)["pacer_lines_ctx"].is_null(), "no number, no lines: the row still hides");
-        let last = tokens(0, Some(36), &s, false, "⠀⠀⠀⠀", 22);
+        assert!(tokens(0, None, &s, "", 22).values().all(Value::is_null));
+        // the rail rides in the used token; a bar that would not fit after the tree's lines goes
+        assert_eq!(tokens(0, Some(36), &s, "│⠀⠀⠀│", 22)["pacer_ctx_ok"], "⠀36%", "5 of lines, 3 of dot, 4 of number, a space: 9 cells left");
+        assert_eq!(tokens(0, Some(36), &s, "│⠀⠀⠀", 22)["pacer_ctx_ok"], "⠀36% ⣤⣤⣤⡄⣀⣀⣀⣀⣀⣀", "10 left: the bar fits");
+        assert_eq!(tokens(0, Some(5), &s, "", 22)["pacer_ctx_ok"], "⠀ 5% ⡄⣀⣀⣀⣀⣀⣀⣀⣀⣀", "a root's keeps its column");
+        assert_eq!(tokens(0, Some(36), &s, "│", 22)["pacer_lines_ctx"], "│");
+        assert!(tokens(0, None, &s, "│", 22)["pacer_lines_ctx"].is_null(), "no number, no lines: the row still hides");
+        let last = tokens(0, Some(36), &s, "⠀⠀⠀⠀", 22);
         assert_eq!((last["pacer_ctx_ok"].as_str(), last["pacer_lines_ctx"].as_str()), (Some("⠀    36% ⣤⣤⣤⡄⣀⣀⣀⣀⣀⣀"), None), "a blank indent rides in the value");
-        let stock = tokens(0, Some(72), &s, false, "", 22);
+        let stock = tokens(0, Some(72), &s, "", 22);
         assert_eq!(stock["pacer_ctx_hot"], "⠀72% ⣤⣤⣤⣤⣤⣤⣤⣀⣀⣀");
-        assert!(stock["pacer_ctx"].is_null());
-        assert_eq!(tokens(2, Some(50), &two, false, "", 22)["pacer_wk_warn"], "wk 50% ⣶⣀");
+        assert!(stock["pacer_ctx_ok"].is_null() && stock["pacer_ctx_crit"].is_null());
+        let two = Settings { metrics: [true, false, true], ..s };
+        assert_eq!(tokens(2, Some(50), &two, "", 22)["pacer_wk_warn"], "wk   50% ⣤⣤⣤⣤⣤⣀⣀⣀⣀⣀", "labeled beside another");
     }
 
     #[test]
@@ -818,12 +774,8 @@ mod tests {
     #[test]
     fn a_sidebar_in_numbers_draws_no_bar() {
         let s = Settings { sidebar_style: None, ..Settings::default() };
-        let row = tokens(0, Some(42), &s, true, "", 22);
-        assert_eq!(row["pacer_ctx_ok"], " 42%");
-        assert!(row["pacer_ctx"].is_null(), "no rail");
-        assert_eq!(tokens(0, Some(95), &s, true, "", 22)["pacer_ctx_crit"], " 95%");
-        let line = Settings { one_line: true, metrics: [true, true, false], ..s };
-        assert_eq!(tokens(0, Some(58), &line, true, "", 22)["pacer_ctx_warn"], "ctx 58%", "one line, numbers only");
+        assert_eq!(tokens(0, Some(42), &s, "", 22)["pacer_ctx_ok"], "⠀42%");
+        assert_eq!(tokens(0, Some(95), &s, "", 22)["pacer_ctx_crit"], "⠀95%");
     }
 
     #[test]
@@ -844,7 +796,7 @@ mod tests {
     #[test]
     fn rows_take_the_chosen_colours() {
         let colors = ["#0a0b0c", "#0a0b0d", "#0a0b0e", "#0a0b0f"].map(String::from);
-        let text = rows_toml(&Settings { colors, ..Settings::default() }, false, &crate::theme::Palette::default());
+        let text = rows_toml(&Settings { colors, ..Settings::default() }, &crate::theme::Palette::default());
         for fg in ["#0a0b0c", "#0a0b0d", "#0a0b0e", "#0a0b0f"] {
             assert!(text.contains(&format!("fg = \"{fg}\"")), "{fg} in the rows");
         }
@@ -853,9 +805,8 @@ mod tests {
 
     #[test]
     fn rows_fit_herdr_limits_in_either_layout() {
-        for (one_line, glue) in [(false, true), (true, true), (false, false), (true, false)] {
-            let text = rows_toml(&Settings { one_line, ..Settings::default() }, glue, &crate::theme::Palette::default());
-            assert_eq!(text.contains("glue"), glue, "stock Herdr rejects the whole file over glue");
+        for one_line in [false, true] {
+            let text = rows_toml(&Settings { one_line, ..Settings::default() }, &crate::theme::Palette::default());
             let doc: toml_edit::DocumentMut = text.parse().expect("valid TOML");
             let rows = doc["ui"]["sidebar"]["agents"]["rows"].as_array().unwrap();
             assert_eq!(rows.len(), if one_line { 2 } else { 4 });

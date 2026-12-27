@@ -139,7 +139,7 @@ fn patch(doc: &mut DocumentMut) -> Result<Vec<String>, String> {
 /// Sets `[ui.sidebar.agents] rows` for the saved layout: added, updated or
 /// unchanged.
 fn put_rows(doc: &mut DocumentMut) -> Result<&'static str, String> {
-    let snippet: DocumentMut = context::rows_toml(&settings::load(), herdr::glue(), &crate::theme::current()).parse().expect("generated rows are TOML");
+    let snippet: DocumentMut = context::rows_toml(&settings::load(), &crate::theme::current()).parse().expect("generated rows are TOML");
     let rows = snippet["ui"]["sidebar"]["agents"]["rows"].clone();
     let agents = table(doc, &["ui", "sidebar", "agents"])?;
     Ok(match agents.get("rows") {
@@ -234,19 +234,13 @@ fn rewrite(change: impl FnOnce(&mut DocumentMut) -> Result<bool, String>) -> Res
 }
 
 pub fn run() -> Result<(), String> {
-    println!("==> 1/4 Claude Code statusLine wrapper");
+    println!("==> 1/3 Claude Code statusLine wrapper");
     for line in context::claude_hook("install")?.lines() {
         println!("    {line}");
     }
 
-    println!("==> 2/4 Herdr's sidebar token options");
-    match herdr::glue() {
-        true => println!("    glue supported: bars draw used and rail in two colors"),
-        false => println!("    stock herdr: bars draw in one color (the rows follow herdr as it updates)"),
-    }
-
     let path = config_path();
-    println!("==> 3/4 Herdr config: {}", path.display());
+    println!("==> 2/3 Herdr config: {}", path.display());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -260,7 +254,7 @@ pub fn run() -> Result<(), String> {
     }
     std::fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
 
-    println!("==> 4/4 reload Herdr config and dock usage");
+    println!("==> 3/3 reload Herdr config and dock usage");
     match herdr::call("server.reload_config", json!({})) {
         Ok(_) => {
             println!("    reloaded");

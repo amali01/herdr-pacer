@@ -4,9 +4,7 @@
 //! ours afterwards, so the first hook to run a new build migrates whatever the
 //! last one left: the statusLine wrapper, the rows and key in config.toml,
 //! state files, and docks still running the old build. A stamp of the
-//! version it last migrated to makes that a one-time step. The stamp carries
-//! whether Herdr parses `glue` too, so after a Herdr update that changes the
-//! answer the next hook rewrites the rows and reloads the config.
+//! version it last migrated to makes that a one-time step.
 //!
 //! `update` is the version-aware install: it compares this build with the
 //! version published on GitHub and reinstalls only when that one is newer.
@@ -27,7 +25,7 @@ pub fn stamp_now() -> String {
     // the theme too: the rows carry its colors, so a new one rewrites them
     let p = crate::theme::current();
     let theme = [p.subtext0, p.peach, p.yellow, p.red].map(Option::unwrap_or_default).join(",");
-    format!("{VERSION}{} {theme}", if herdr::glue() { "+glue" } else { "" })
+    format!("{VERSION} {theme}")
 }
 
 /// Files older builds kept that nothing reads any more.
@@ -86,7 +84,7 @@ pub fn migrate(force: bool) {
     let mut failed: Vec<String> = context::claude_hook("refresh").err().into_iter().collect();
     if setup::configured() {
         failed.extend(setup::apply_config().err());
-        context::report_all(); // the bars' tokens are shaped for glue or not
+        context::report_all();
         // the rows may lead with the tree now; draw it rather than wait for an event
         let _ = crate::tree::view();
         let _ = crate::tree::sync();
