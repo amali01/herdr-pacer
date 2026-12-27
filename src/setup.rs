@@ -59,48 +59,9 @@ fn patch(doc: &mut DocumentMut) -> Result<Vec<String>, String> {
         notes.push("tab bar: updated".into());
     }
 
-    // the Space gauges and the wider sidebar an early version asked for
-    let ui = table(doc, &["ui"])?;
-    if ui.get("sidebar").and_then(|s| s.get("spaces")).is_some_and(|s| s.to_string().contains("pc_")) {
-        ui["sidebar"].as_table_mut().map(|s| s.remove("spaces"));
-        notes.push("removed the Space gauge rows".into());
-    }
-    if ui.get("sidebar_width").and_then(Item::as_integer) == Some(34) {
-        ui.remove("sidebar_width");
-        notes.push("removed sidebar_width = 34".into());
-    }
-
-    // prefix+u (or U) shows or hides the dock. Older setups bound it to the
-    // popup with a bare ctrl+u, which swallowed the line delete in shells and
-    // Claude Code; the dock once had two more keys of its own.
+    // prefix+u (or U) shows or hides the dock.
     let commands = key_commands(doc)?;
-    let old_stock = |k: &[String]| k == ["prefix+u", "ctrl+u"] || k == ["prefix+u"];
-    let before = commands.len();
-    commands.retain(|t| {
-        let command = t.get("command").and_then(Item::as_str).unwrap_or("");
-        let key = t.get("key").map(keys_of).unwrap_or_default();
-        !(command == "herdr-pacer.dock-collapse" || command == TOGGLE && key == ["prefix+shift+u"])
-    });
-    if commands.len() < before {
-        notes.push("removed old dock bindings".into());
-    }
-    let mut bound = false;
-    for t in commands.iter_mut() {
-        let command = t.get("command").and_then(Item::as_str).unwrap_or("").to_string();
-        if command != TOGGLE && command != "herdr-pacer.open" {
-            continue;
-        }
-        if command == "herdr-pacer.open" {
-            t["command"] = value(TOGGLE);
-            t["description"] = value("show or hide the usage dock");
-            notes.push("repointed the usage key to the dock".into());
-        }
-        if old_stock(&t.get("key").map(keys_of).unwrap_or_default()) {
-            t["key"] = value(Array::from_iter(["prefix+u", "prefix+shift+u"]));
-            notes.push("dock key is now prefix+u / prefix+U (ctrl+u is free again)".into());
-        }
-        bound = true;
-    }
+    let bound = commands.iter().any(|t| t.get("command").and_then(Item::as_str) == Some(TOGGLE));
     if !bound {
         let mut t = Table::new();
         t["key"] = value(Array::from_iter(["prefix+u", "prefix+shift+u"]));
@@ -109,7 +70,7 @@ fn patch(doc: &mut DocumentMut) -> Result<Vec<String>, String> {
         t["description"] = value("show or hide the usage dock");
         commands.push(t);
         notes.push("bound prefix+u / prefix+U to show or hide the dock".into());
-    } else if !notes.iter().any(|n| n.contains("dock key") || n.contains("repointed")) {
+    } else {
         notes.push("dock key already bound".into());
     }
 
@@ -279,23 +240,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migrates_an_old_config_and_stays_put() {
+    fn configures_once_and_stays_put() {
         let _turn = crate::SETTINGS_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let old = r#"# mine
 [ui]
 sidebar_width = 34
-
-[[keys.command]]
-key = ["prefix+u", "ctrl+u"]
-type = "plugin_action"
-command = "herdr-pacer.open"
-description = "open usage"
-
-[[keys.command]]
-key = "prefix+shift+m"
-type = "plugin_action"
-command = "herdr-pacer.dock-collapse"
-description = "y"
 
 [[keys.command]]
 key = "prefix+g"
@@ -306,7 +255,6 @@ command = "lazygit"
         patch(&mut doc).unwrap();
         let once = doc.to_string();
         assert!(once.starts_with("# mine"));
-        assert!(!once.contains("sidebar_width") && !once.contains("dock-collapse") && !once.contains("ctrl+u"));
         assert!(once.contains(r#"key = ["prefix+u", "prefix+shift+u"]"#) && once.contains(TOGGLE));
         assert!(once.contains("lazygit") && once.contains("$pacer_name"), "rows that every layout has");
         let mut again: DocumentMut = once.parse().unwrap();

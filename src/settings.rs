@@ -94,9 +94,9 @@ fn flags<const N: usize>(v: &Value, keys: [&str; N], default: [bool; N]) -> [boo
     out
 }
 
-/// A section's size; saved as "size", or "dots" by 0.8 and before.
+/// A section's size.
 fn size(v: &Value, default: u8) -> u8 {
-    v["size"].as_u64().or(v["dots"].as_u64()).map_or(default, |d| d.clamp(1, 3) as u8)
+    v["size"].as_u64().map_or(default, |d| d.clamp(1, 3) as u8)
 }
 
 fn style(v: &Value, default: Style) -> Style {
@@ -133,9 +133,7 @@ pub fn load() -> Settings {
     let d = Settings::default();
     let read = |p: PathBuf| fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let Some(v) = read(path()) else {
-        // before the settings popup, dock.json held only whether it was hidden
-        let hidden = read(dir().join("dock.json")).is_some_and(|v| v["hidden"] == true);
-        return Settings { hidden, ..d };
+        return d;
     };
     Settings {
         hidden: v["hidden"].as_bool().unwrap_or(false),
@@ -155,9 +153,8 @@ pub fn load() -> Settings {
         plain_account: v["sidebar"]["account"] == "plain",
         tab_agents: flags(&v["tabbar"]["agents"], AGENTS.map(|a| a.0), d.tab_agents),
         tab_windows: flags(&v["tabbar"]["windows"], WINDOWS.map(|w| w.0), d.tab_windows),
-        // 0.8 saved the numbers alone as zero dots
-        tab_style: match (v["tabbar"]["style"].as_str(), v["tabbar"]["dots"].as_u64()) {
-            (Some("numbers"), _) | (None, Some(0)) => None,
+        tab_style: match v["tabbar"]["style"].as_str() {
+            Some("numbers") => None,
             _ => Some(style(&v["tabbar"], Style::Dots)),
         },
         tab_size: size(&v["tabbar"], d.tab_size),
@@ -243,8 +240,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(load(), Settings::default());
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("dock.json"), r#"{"hidden": true}"#).unwrap();
-        assert!(load().hidden, "an older dock.json carries over");
         let s = Settings {
             order: [1, 0, 2],
             agents: [false, true, true],
@@ -264,12 +259,8 @@ mod tests {
         };
         save(&s).unwrap();
         assert_eq!(load(), s);
-        fs::write(path(), r#"{"dock": {"dots": 9}}"#).unwrap();
+        fs::write(path(), r#"{"dock": {"size": 9}}"#).unwrap();
         assert_eq!((load().dock_size, load().windows), (3, Settings::default().windows));
-        // what 0.8 saved: sizes as "dots", the tab bar's numbers as zero dots
-        fs::write(path(), r#"{"sidebar": {"dots": 1}, "tabbar": {"dots": 0}}"#).unwrap();
-        let old = load();
-        assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Some(Style::Dots), 1, None));
         fs::write(path(), r#"{"sidebar": {"style": "numbers"}}"#).unwrap();
         assert_eq!(load().sidebar_style, None, "numbers: the percentages alone");
         save(&load()).unwrap();

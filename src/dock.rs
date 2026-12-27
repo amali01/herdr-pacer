@@ -62,7 +62,7 @@ fn is_dock(pane: &Value, root: &str) -> bool {
     match pane["command"].as_array() {
         Some(argv) => {
             let line = argv.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-            line.contains(MARK) || line.contains("usage.sh\" dock") // a dock from before the port
+            line.contains(MARK)
         }
         None => pane["label"] == LABEL && pane["cwd"] == root,
     }
@@ -293,9 +293,8 @@ mod tests {
     #[test]
     fn telling_docks_apart() {
         let live = json!({ "command": ["sh", "-c", "exec \"/p/target/release/herdr-pacer\" dock"] });
-        let old = json!({ "command": ["sh", "-c", "exec \"/p/usage.sh\" dock"] });
         let restored = json!({ "label": LABEL, "cwd": "/p" });
-        assert!(is_dock(&live, "/p") && is_dock(&old, "/p") && is_dock(&restored, "/p"));
+        assert!(is_dock(&live, "/p") && is_dock(&restored, "/p"));
         assert!(!is_dock(&json!({ "label": LABEL, "cwd": "/home" }), "/p"));
         assert!(!is_dock(&json!({ "label": LABEL, "command": ["vim"] }), "/p"));
     }

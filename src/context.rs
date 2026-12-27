@@ -72,17 +72,6 @@ fn tokens(m: usize, pct: Option<u32>, s: &Settings, lines: &str, width: usize) -
     map
 }
 
-/// The tokens the bars used before the settings popup, cleared on sight.
-fn legacy() -> Map<String, Value> {
-    let mut map: Map<String, Value> = BUCKETS
-        .iter()
-        .flat_map(|b| [format!("pacer_ctx_{b}_u"), format!("pacer_ctx_{b}_t")])
-        .map(|k| (k, Value::Null))
-        .collect();
-    map.insert("pacer_ctx".into(), Value::Null);
-    map
-}
-
 // ── the rows config.toml carries ──
 
 /// A metric's row: the tree's lines in their own gray token, then a token per
@@ -267,7 +256,6 @@ pub fn report_all() {
     }
     for a in &agents {
         let (Some(pane), Some(agent)) = (a["pane_id"].as_str(), a["agent"].as_str()) else { continue };
-        let _ = herdr::report_tokens(pane, Value::Object(legacy()), None);
         draw(pane, agent, &s, &rows);
     }
 }
@@ -360,7 +348,7 @@ pub fn quote(s: &str) -> String {
 /// The command a wrapped statusLine carries after HERDR_PACER_STATUSLINE=,
 /// read back from its shell quoting. `None` when it is not ours.
 fn wrapped_inner(command: &str) -> Option<String> {
-    if !(command.contains("claude-statusline.sh") || command.contains("herdr-pacer")) {
+    if !command.contains("herdr-pacer") {
         return None;
     }
     let rest = command.strip_prefix("HERDR_PACER_STATUSLINE=")?;
@@ -839,8 +827,6 @@ mod tests {
         let inner = r#"bash "$HOME/.claude/cc-pacer.sh" --it's"#;
         let command = format!("HERDR_PACER_STATUSLINE={} '/x/herdr-pacer' statusline", quote(inner));
         assert_eq!(wrapped_inner(&command).as_deref(), Some(inner));
-        let old = r#"HERDR_PACER_STATUSLINE='bash "$HOME/.claude/cc-pacer.sh"' '/p/claude-statusline.sh'"#;
-        assert_eq!(wrapped_inner(old).as_deref(), Some(r#"bash "$HOME/.claude/cc-pacer.sh""#));
         assert_eq!(wrapped_inner("HERDR_PACER_STATUSLINE='' '/x/herdr-pacer' statusline").as_deref(), Some(""));
         assert_eq!(wrapped_inner("bash ~/.claude/cc-pacer.sh"), None);
     }

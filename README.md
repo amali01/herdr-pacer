@@ -263,20 +263,16 @@ herdr plugin install amali01/herdr-pacer
 herdr plugin action invoke herdr-pacer.setup
 ```
 
-**Updating.** From 0.7.1 on, `herdr plugin action invoke herdr-pacer.update`
-compares the installed version with the one on GitHub and installs it only when
-it is newer; the same or an older version is left alone. From any earlier
-version, run the install command again — Herdr replaces the checkout and
-rebuilds, and the old version keeps running if the build fails. Either way,
-the first hook the new build runs migrates the rest by itself, once: it rewraps
-the Claude statusLine, brings the sidebar rows and the dock key in
-`config.toml` up to date, carries old settings over, deletes state files older
-versions left, and restarts the docks. There is no need to run `setup` again.
+**Updating.** `herdr plugin action invoke herdr-pacer.update` compares the
+installed version with the one on GitHub and installs it only when it is newer.
+The old version keeps running if the build fails. The first hook the new build
+runs migrates the rest by itself, once: it rewraps the Claude statusLine, brings
+the sidebar rows and keys in `config.toml` up to date, and restarts the docks.
+There is no need to run `setup` again.
 
-- Coming from a shell-script version (before 0.7), install a Rust toolchain
-  first; the build says so if it is missing. `claude-statusline.sh` stays as a
-  shim, so a statusLine wrapped by those versions keeps drawing until it is
-  rewrapped.
+- Coming from 0.8 or older, run the install command again, then `setup`. Set the
+  bar sizes again in the settings, and take any `herdr-pacer.dock-collapse` or
+  `herdr-pacer.open` key you no longer want out of `config.toml`.
 - If you linked a checkout (`herdr plugin link`), Herdr will not install over
   it: `herdr plugin unlink herdr-pacer` first, or pull and
   `cargo build --release` in the checkout.
@@ -302,8 +298,7 @@ The wrapper is a pass-through: **whatever already drew your status line keeps
 drawing it**, and the wrapper only reads the context percentage and the 5h and
 weekly windows out of the payload on its way past. If nothing was there before, it prints nothing and
 no status line is shown. `herdr-pacer claude-hook remove` puts the original
-command back. An install from before the port — the shell scripts — is
-upgraded in place: `setup` rewraps the statusLine around the same inner command.
+command back.
 
 ## Where the numbers come from
 
