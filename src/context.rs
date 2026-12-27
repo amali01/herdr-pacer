@@ -421,7 +421,7 @@ fn save_settings(path: &std::path::Path, read: &str, body: &str) -> Result<Optio
     // our own writers take turns; the check is made again just before the swap
     let lock = std::fs::File::create(usage::state_dir().join("claude-settings.lock")).map_err(|e| fail(&e))?;
     lock.lock().map_err(|e| fail(&e))?;
-    let changed = || std::fs::read_to_string(&real).unwrap_or_else(|_| "{}".into()) != read;
+    let changed = || read_or(&real, "{}").as_deref() != Ok(read);
     let refuse = || format!("{}: changed while herdr-pacer was editing it; nothing written, run `herdr-pacer claude-hook install` again", path.display());
     if changed() {
         return Err(refuse());
@@ -446,6 +446,15 @@ fn save_settings(path: &std::path::Path, read: &str, body: &str) -> Result<Optio
     };
     swap().inspect_err(|_| drop(std::fs::remove_file(&tmp))).map_err(|e| fail(&e))?;
     Ok(saved)
+}
+
+/// A user's file as text, `missing` when there is none. One that is there but
+/// cannot be read is an error: taken for empty, it would be written over.
+pub fn read_or(path: &std::path::Path, missing: &str) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(missing.into()),
+        read => read.map_err(|e| format!("{}: {e}", path.display())),
+    }
 }
 
 /// The file a path names, through its links, even one whose file is not
@@ -546,7 +555,7 @@ fn hook(path: &std::path::Path, action: &str) -> Result<String, String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
+    let text = read_or(path, "{}")?;
     let mut settings: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let current = settings["statusLine"]["command"].as_str().unwrap_or("").to_string();
     let inner = wrapped_inner(&current);
@@ -770,6 +779,18 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("b/loop1"), dir.join("b/loop2")).unwrap();
         assert!(save_settings(&dir.join("b/loop1"), "{}", "{}").is_err());
         assert!(std::fs::symlink_metadata(dir.join("b/loop1")).unwrap().file_type().is_symlink());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("herdr-pacer-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, bytes) = (dir.join("settings.json"), b"{\"note\":\"caf\xe9\"}");
+        std::fs::write(&path, bytes).unwrap();
+        assert!(hook(&path, "install").is_err() && save_settings(&path, "{}", "{}").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(read_or(&dir.join("none"), "{}").as_deref(), Ok("{}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

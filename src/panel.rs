@@ -168,9 +168,13 @@ fn reorder(s: &Settings, what: Setting, step: isize) -> Option<(Settings, usize)
 }
 
 /// Saves, then brings the dock, the sidebar and the tab bar in line with what
-/// changed. The dock follows on its own: it watches the settings file.
-fn commit(before: &Settings, after: &Settings) {
-    settings::save(after);
+/// changed. The dock follows on its own: it watches the settings file. False,
+/// and a toast, when they could not be saved.
+fn commit(before: &Settings, after: &Settings) -> bool {
+    if let Err(e) = settings::save(after) {
+        let _ = crate::herdr::call("notification.show", serde_json::json!({ "title": "herdr-pacer settings not saved", "body": e }));
+        return false;
+    }
     if before.windows != after.windows {
         let _ = crate::dock::resize_all(); // a row per window
     }
@@ -191,6 +195,7 @@ fn commit(before: &Settings, after: &Settings) {
     } else if on(after) && tab(before) != tab(after) {
         let _ = crate::herdr::call("server.reload_config", serde_json::json!({}));
     }
+    true
 }
 
 // ── layout ──
@@ -320,8 +325,9 @@ fn run_loop() -> std::io::Result<()> {
         focus.1 = focus.1.min(items[focus.0].options.len() - 1);
         if let Some((i, j)) = choose {
             let next = apply(&s, items[i].options[j].0);
-            commit(&s, &next);
-            s = next;
+            if commit(&s, &next) {
+                s = next;
+            }
         }
     }
 }
@@ -329,8 +335,7 @@ fn run_loop() -> std::io::Result<()> {
 /// `<` and `>`: moves the focused agent, and the focus with it.
 fn move_agent(s: &mut Settings, focus: &mut (usize, usize), items: &[Item], step: isize) -> Option<(usize, usize)> {
     let what = items[focus.0].options.get(focus.1)?.0;
-    if let Some((next, to)) = reorder(s, what, step) {
-        commit(s, &next);
+    if let Some((next, to)) = reorder(s, what, step).filter(|(next, _)| commit(s, next)) {
         *s = next;
         focus.1 = to;
     }

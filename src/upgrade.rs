@@ -57,10 +57,10 @@ fn clean(state: &Path, old_dir: &Path, config: &Path) -> usize {
     }
     let dock_json = config.join("dock.json");
     if dock_json.exists() {
-        if !config.join("settings.json").exists() {
-            settings::save(&settings::load()); // carries `hidden` over
+        // carries `hidden` over; not saved, the old file stays
+        if config.join("settings.json").exists() || settings::save(&settings::load()).is_ok() {
+            removed += fs::remove_file(dock_json).is_ok() as usize;
         }
-        removed += fs::remove_file(dock_json).is_ok() as usize;
     }
     removed
 }
@@ -123,8 +123,12 @@ fn published() -> Result<String, String> {
         .map_err(|e| format!("could not reach GitHub: {e}"))?
         .into_string()
         .map_err(|e| e.to_string())?;
-    let manifest: toml_edit::DocumentMut = body.parse().map_err(|e| format!("published manifest: {e}"))?;
-    manifest["version"].as_str().map(String::from).ok_or_else(|| "published manifest has no version".into())
+    version_in(&body)
+}
+
+fn version_in(manifest: &str) -> Result<String, String> {
+    let manifest: toml_edit::DocumentMut = manifest.parse().map_err(|e| format!("published manifest: {e}"))?;
+    manifest.get("version").and_then(|v| v.as_str()).map(String::from).ok_or_else(|| "published manifest has no version".into())
 }
 
 pub fn update() -> Result<String, String> {
@@ -163,6 +167,8 @@ mod tests {
         assert!(newer("0.7.1", "0.7.0") && newer("0.10.0", "0.9.9") && newer("1.0.0", "0.99"));
         assert!(!newer("0.7.0", "0.7.0") && !newer("0.6.9", "0.7.0") && !newer("v0.7.0", "0.7.0"));
         assert!(newer("0.8.0-rc1", "0.7.9"));
+        assert_eq!(version_in("version = \"0.9.0\"").as_deref(), Ok("0.9.0"));
+        assert!(version_in("name = \"x\"").is_err(), "said, not a panic");
     }
 
     #[test]

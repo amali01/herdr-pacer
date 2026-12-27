@@ -195,7 +195,7 @@ fn object<const N: usize>(keys: [&str; N], values: [bool; N]) -> Value {
     Value::Object(keys.iter().zip(values).map(|(k, v)| (k.to_string(), json!(v))).collect())
 }
 
-pub fn save(s: &Settings) {
+pub fn save(s: &Settings) -> Result<(), String> {
     let mut v = json!({
         "hidden": s.hidden,
         "order": s.agents_in_order().map(|a| a.0),
@@ -224,10 +224,10 @@ pub fn save(s: &Settings) {
     if !s.claude_dirs.is_empty() {
         v["claude"] = json!({ "config_dirs": s.claude_dirs });
     }
-    let _ = fs::create_dir_all(dir());
-    let tmp = path().with_extension("tmp");
     let body = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
-    let _ = fs::write(&tmp, body).and_then(|_| fs::rename(&tmp, path()));
+    fs::create_dir_all(dir())
+        .and_then(|_| crate::usage::write_atomic(&path(), body.as_bytes()))
+        .map_err(|e| format!("could not save {}: {e}", path().display()))
 }
 
 /// Changes whenever the settings are saved, so a dock can notice.
@@ -266,7 +266,7 @@ mod tests {
             colors: ["#0a0b0c".into(), "#0a0b0d".into(), "#0a0b0e".into(), "#0a0b0f".into()],
             ..load()
         };
-        save(&s);
+        save(&s).unwrap();
         assert_eq!(load(), s);
         fs::write(path(), r#"{"dock": {"dots": 9}}"#).unwrap();
         assert_eq!((load().dock_size, load().windows), (3, Settings::default().windows));
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Some(Style::Dots), 1, None));
         fs::write(path(), r#"{"sidebar": {"style": "numbers"}}"#).unwrap();
         assert_eq!(load().sidebar_style, None, "numbers: the percentages alone");
-        save(&load());
+        save(&load()).unwrap();
         assert!(fs::read_to_string(path()).unwrap().contains(r#""style": "numbers""#), "saved back as numbers");
         fs::write(path(), r#"{"sidebar": {"size": 2}}"#).unwrap();
         assert_eq!(load().sidebar_style, Some(Style::Dots), "no style saved: dots");
@@ -285,6 +285,9 @@ mod tests {
         fs::write(path(), r#"{"order": ["claude", "nope", "claude"]}"#).unwrap();
         assert_eq!(load().order, [1, 0, 2], "unknown and repeated keys dropped, the rest follow");
         let _ = fs::remove_dir_all(&dir);
+        fs::write(&dir, "a file where the directory goes").unwrap();
+        assert!(save(&s).is_err(), "a save that fails says so");
+        let _ = fs::remove_file(&dir);
         std::env::remove_var("HERDR_PLUGIN_CONFIG_DIR");
     }
 

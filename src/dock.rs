@@ -20,8 +20,8 @@ fn hidden() -> bool {
     settings::load().hidden
 }
 
-fn set_hidden(value: bool) {
-    settings::save(&settings::Settings { hidden: value, ..settings::load() });
+fn set_hidden(value: bool) -> Result<()> {
+    settings::save(&settings::Settings { hidden: value, ..settings::load() }).map_err(herdr::Error)
 }
 
 /// The dock's height: its border, a title row, and a row per window shown.
@@ -237,7 +237,7 @@ fn ensure(tab: &str) -> Result<()> {
 /// others dock as they are visited).
 pub fn toggle() -> Result<()> {
     let _lock = lock(true);
-    set_hidden(!hidden());
+    set_hidden(!hidden())?;
     if !hidden() {
         return focused_tab()?.map_or(Ok(()), |tab| ensure(&tab));
     }
