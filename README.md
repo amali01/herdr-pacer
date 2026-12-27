@@ -72,7 +72,7 @@ calls. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-side
   dock goes under the rows above it too.
 - **Size.** A row per window it shows, a title row, and the pane border, kept as
   the terminal is resized. Drag the border for another height: it stays until
-  the windows it shows change. Herdr gives no pane less than a tenth of its
+  the windows it shows change or the dock is opened anew. Herdr gives no pane less than a tenth of its
   split, so on a tall terminal the dock is a little higher.
 - **Responsive.** Each agent is a column, and a column gives up detail as the
   dock narrows or the agents multiply: the reset time first, then bar cells,
@@ -80,8 +80,8 @@ calls. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-side
   the agents that do and a `+N` for the rest.
 - **Show and hide** apply to every tab: `prefix+u` or `prefix+U`, or `✕` on
   the dock. Nothing else is bound, so `ctrl+u` still reaches your shell. Shown
-  again, it comes back in every tab at once, except where panes side by side
-  would have to step out: those get it when you visit, so nothing of yours moves
+  again, it comes back in every tab at once, except where panes of yours would
+  have to step out for it: those get it when you visit, so nothing of yours moves
   behind your back.
 - **Never in the way.** Close the last pane of a tab and its dock goes too, and
   the tab with it.

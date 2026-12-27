@@ -17,6 +17,9 @@ struct Herdr {
     opened: usize,
     /// refuses to move this pane into a tab, once
     stuck: String,
+    /// where the user goes as soon as a pane steps out
+    wanders: Option<String>,
+    stepped_out: Vec<String>,
 }
 
 fn pane(id: &str) -> Value {
@@ -132,6 +135,8 @@ impl Herdr {
                 if to["type"] == "new_tab" {
                     let moved = self.take(&id)?;
                     self.new_tab(moved);
+                    self.stepped_out.push(id);
+                    self.view = self.wanders.take().unwrap_or(self.view.clone());
                 } else {
                     let into = self.tabs[into?].0.clone();
                     let target = to["target_pane_id"].as_str().map(String::from).unwrap_or_else(|| self.tabs.iter().find(|t| t.0 == into).unwrap().2.clone());
@@ -169,7 +174,7 @@ impl Stage {
         let sandbox = Sandbox::new(name);
         sandbox.run(&["migrate"]); // with no Herdr yet: the one-time step is asked about on its own
         let tabs: Vec<_> = tabs.iter().enumerate().map(|(i, (root, focused))| (format!("w1:t{i}"), root.clone(), focused.to_string())).collect();
-        let herdr = Arc::new(Mutex::new(Herdr { view: tabs[0].0.clone(), tabs, zoomed: String::new(), opened: 0, stuck: String::new() }));
+        let herdr = Arc::new(Mutex::new(Herdr { view: tabs[0].0.clone(), tabs, zoomed: String::new(), opened: 0, stuck: String::new(), wanders: None, stepped_out: vec![] }));
         let plays = herdr.clone();
         sandbox.herdr(move |request| match plays.lock().unwrap().answer(request["method"].as_str().unwrap(), &request["params"]) {
             Some(result) => json!({ "result": result }),
@@ -287,6 +292,38 @@ fn a_pane_that_will_not_go_back_to_its_place_is_still_in_its_tab() {
     stage.visit("w1:t0");
     let h = stage.herdr.lock().unwrap();
     assert_eq!((h.tabs.len(), h.panes(&h.tabs[0].1).len()), (1, 5), "four panes and the dock");
+}
+
+#[test]
+fn the_view_stays_where_the_user_went_and_the_focused_pane_steps_out_last() {
+    let stage = Stage::new("wanders", &[(columns(), "b"), (pane("one"), "one")]);
+    stage.herdr.lock().unwrap().wanders = Some("w1:t1".into());
+    stage.visit("w1:t0");
+    assert_eq!((stage.view().as_str(), stage.users(0)), ("w1:t1", (columns(), "b".into())));
+    assert_eq!(stage.herdr.lock().unwrap().stepped_out, ["c", "d", "b"]);
+}
+
+#[test]
+fn one_dock_is_left_of_two_and_none_in_a_tab_of_its_own() {
+    let twice = split("down", 0.75, split("down", 0.8, pane("a"), dock("extra")), dock("wide"));
+    let stage = Stage::new("twice", &[(twice, "a"), (dock("older"), "older"), (pane("b"), "b")]);
+    stage.visit("w1:t0");
+    assert_eq!(stage.docks(0).len(), 1);
+    assert!(stage.sandbox.run(&["migrate"]).0);
+    assert_eq!(stage.tabs(), 2, "an older build's, left alone, does not close itself");
+}
+
+#[test]
+fn a_hook_waits_a_moment_for_the_lock() {
+    let stage = Stage::new("busy", &[(pane("a"), "a")]);
+    let lock = std::fs::File::create(stage.sandbox.path("state/dock.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(lock);
+    });
+    stage.visit("w1:t0");
+    assert!(is_a_dock(&stage.docks(0)));
 }
 
 #[test]

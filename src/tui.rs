@@ -278,8 +278,8 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
     fetch_in_background(false);
     draw(dock);
     let (mut seen, mut drawn, mut prefs) = (usage::cache_mtime(), usage::now(), settings::stamp());
-    let mut fit = dock.then(Fit::new);
-    let mut look = dock; // at its height and its company
+    let mut fit = Fit::default();
+    let (mut look, mut ticks) = (dock, 0); // whether to look at its height
     loop {
         let mut repaint = false;
         // a resize comes in a burst: looked at once it is over
@@ -312,7 +312,7 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
                 }
                 _ => {}
             }
-        } else if let Some(fit) = fit.as_mut().filter(|_| look) {
+        } else if look {
             match fit.settle() {
                 Seen::Busy => {}
                 Seen::Settled => look = false,
@@ -320,6 +320,10 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
             }
         } else {
             fetch_in_background(false);
+            ticks += 1;
+            if dock && ticks % 5 == 0 && crate::dock::alone() {
+                return Ok(());
+            }
         }
         let (cached, stamp) = (usage::cache_mtime(), settings::stamp());
         // repaint when new rows land, the settings or the pane size change, or

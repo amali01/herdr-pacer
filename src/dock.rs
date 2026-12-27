@@ -235,46 +235,68 @@ pub enum Seen {
     Alone,
 }
 
-/// A dock's own watch over its height. Splits are shares, so it would grow and
-/// shrink with the terminal, and one put in as Herdr starts is measured before
-/// any terminal is there. A height dragged by hand stays.
+/// A dock's own watch over its height and its company. Splits are shares, so it
+/// would grow and shrink with whatever is around it, and one put in as Herdr
+/// starts is measured before any terminal is there.
+#[derive(Default)]
 pub struct Fit {
-    area: Option<(i64, i64)>,
+    /// The tab's size and the height of the split the dock is in, last time.
+    around: Option<(i64, i64, i64)>,
     dragged: bool,
 }
 
 impl Fit {
-    pub fn new() -> Fit {
-        let mut fit = Fit { area: None, dragged: false };
-        fit.area = fit.look().map(|(area, ..)| area);
-        fit
-    }
-
-    /// The tab's size, the tab, whether the dock has the height it should, and
-    /// whether it is alone there.
-    fn look(&self) -> Option<((i64, i64), String, bool, bool)> {
-        let me = std::env::var("HERDR_PANE_ID").ok()?;
-        let tab = call("pane.get", json!({ "pane_id": me })).ok()?["pane"]["tab_id"].as_str()?.to_string();
-        let layout = tree(&tab).ok()?;
-        let (rects, area) = geometry(&layout["root"]).ok()?;
-        let fits = slot(&layout, &rects).is_none_or(|(_, whole, dock)| (whole as f64 * (1.0 - dock_ratio(rows(), whole)) - dock as f64).abs() < 1.0);
-        Some(((area.w, area.h), tab, fits, rects.len() == 1))
+    /// Whether to set the height, from what is around the dock now and whether
+    /// it has the height it should. Another height with nothing changed around
+    /// it was dragged by hand, and stays.
+    fn judge(&mut self, around: (i64, i64, i64), fits: bool) -> bool {
+        if self.around.replace(around) == Some(around) {
+            self.dragged = !fits;
+        }
+        !fits && !self.dragged
     }
 
     /// At the start, and after a resize.
     pub fn settle(&mut self) -> Seen {
-        let Some(_lock) = crate::usage::lock("dock.lock", false) else { return Seen::Busy };
-        let Some((area, tab, fits, alone)) = self.look() else { return Seen::Settled };
-        if alone {
-            return Seen::Alone;
-        }
-        if self.area.replace(area) == Some(area) {
-            self.dragged = !fits;
-        } else if !self.dragged {
-            let _ = size(&tab);
+        let Some(_lock) = none_placed() else { return Seen::Busy };
+        let looked = || -> Result<_> {
+            let mine = my_layout()?;
+            let tab = mine["tab_id"].as_str().unwrap_or_default().to_string();
+            let layout = tree(&tab)?;
+            let (rects, area) = geometry(&layout["root"])?;
+            Ok((rects.len() == 1, slot(&layout, &rects).map(|(_, whole, dock)| (tab, (area.w, area.h, whole), dock))))
+        };
+        match looked() {
+            Ok((true, _)) => return Seen::Alone,
+            Ok((_, Some((tab, around, dock)))) => {
+                let should = around.2 as f64 * (1.0 - dock_ratio(rows(), around.2));
+                if self.judge(around, (should - dock as f64).abs() < 1.0) {
+                    let _ = size(&tab);
+                }
+            }
+            _ => {}
         }
         Seen::Settled
     }
+}
+
+/// Whether this dock is all its tab has left. A tab behind another is not laid
+/// out, so no resize tells.
+pub fn alone() -> bool {
+    let Some(_lock) = none_placed() else { return false };
+    my_layout().is_ok_and(|l| l["panes"].as_array().is_some_and(|p| p.len() == 1))
+}
+
+fn my_layout() -> Result<Value> {
+    let me = std::env::var("HERDR_PANE_ID").map_err(|e| e.to_string())?;
+    Ok(call("pane.layout", json!({ "pane_id": me }))?["layout"].take())
+}
+
+/// Holds off the placing of docks, not the other docks looking after theirs.
+fn none_placed() -> Option<std::fs::File> {
+    let file = std::fs::File::create(crate::usage::state_dir().join("dock.lock")).ok()?;
+    file.try_lock_shared().ok()?;
+    Some(file)
 }
 
 /// Takes out a dock that a tab's first event put in before the tab was known
@@ -313,14 +335,17 @@ fn ensure(tab: &str, fresh: bool) -> Result<()> {
     if found.is_empty() {
         return open_dock(tab);
     }
+    if panes.len() == 1 && !fresh && panes[0]["command"].is_array() {
+        return Ok(()); // alone, a dock of this build closes by itself
+    }
+    let close = |p: &Value| call("pane.close", json!({ "pane_id": p["pane_id"] })).map(drop);
     if panes.len() == 1 {
-        return Ok(()); // alone, a dock closes by itself; a shell that was one is left
+        return close(found[0]);
     }
     let (rects, area) = geometry(&layout["root"])?;
     let wide = |p: &&&&Value| p["pane_id"].as_str().and_then(|id| rects.get(id)).is_some_and(|r| r.w >= area.w);
     let live = |p: &&&&Value| p["command"].is_array();
     let there = found.iter().filter(wide).find(live).or(found.iter().find(wide)).map(|p| **p);
-    let close = |p: &Value| call("pane.close", json!({ "pane_id": p["pane_id"] })).map(drop);
     for extra in found.iter().filter(|p| there.is_none_or(|t| t["pane_id"] != p["pane_id"])) {
         close(extra)?; // duplicates
     }
@@ -433,6 +458,21 @@ mod tests {
         assert_eq!(bottom(&whole, &rects, 15), &below, "the row above stays out of it");
         assert_eq!(bottom(&whole, &rects, 33), &whole, "unless the last one is too low");
         assert!((dock_ratio(5.0, 40) - 0.875).abs() < 1e-9 && (dock_ratio(5.0, 80) - 0.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_height_is_set_again_unless_it_was_dragged() {
+        let mut fit = Fit::default();
+        assert!(fit.judge((100, 40, 40), false), "wrong from the start: an upgrade, a restart");
+        assert!(!fit.judge((100, 40, 40), true));
+        assert!(fit.judge((100, 60, 60), false), "the terminal grew");
+        assert!(!fit.judge((100, 60, 60), true));
+        assert!(fit.judge((100, 60, 30), false), "a row above closed or was dragged");
+        assert!(!fit.judge((100, 60, 30), true));
+        assert!(!fit.judge((100, 60, 30), false), "only the dock changed: by hand");
+        assert!(!fit.judge((100, 40, 20), false), "and stays so in another terminal");
+        assert!(!fit.judge((100, 40, 20), true), "until it is dragged back");
+        assert!(fit.judge((100, 60, 30), false));
     }
 
     #[test]
