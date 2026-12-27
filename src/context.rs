@@ -492,10 +492,10 @@ fn put_subagent_hooks(settings: &mut Value, exe: Option<&str>) -> bool {
         let have: Vec<&Value> = groups.flat_map(|g| g["hooks"].as_array().into_iter().flatten()).filter(|h| ours(h)).collect();
         exe.is_some_and(|exe| have == [&hook(exe, arg)])
     };
-    if there("SubagentStart", "start") && there("SubagentStop", "stop") {
-        return false;
-    }
     for (event, arg) in [("SubagentStart", "start"), ("SubagentStop", "stop")] {
+        if there(event, arg) {
+            continue;
+        }
         let mut groups = settings["hooks"][event].as_array().cloned().unwrap_or_default();
         // a group goes only when taking ours out empties it
         groups.retain_mut(|group| {
