@@ -484,6 +484,17 @@ fn put_subagent_hooks(settings: &mut Value, exe: Option<&str>) -> bool {
         exe.is_some_and(|e| e.starts_with('\'') && e.ends_with("herdr-pacer'"))
     };
     let before = settings["hooks"].clone();
+    // a burst of subagents takes turns on one lock: room to wait
+    let hook = |exe: &str, arg: &str| json!({ "type": "command", "command": format!("{exe} subagent {arg}"), "async": true, "timeout": 60 });
+    // there already, once each: left where they are, whatever other tools put after them
+    let there = |event: &str, arg: &str| {
+        let groups = before[event].as_array().into_iter().flatten();
+        let have: Vec<&Value> = groups.flat_map(|g| g["hooks"].as_array().into_iter().flatten()).filter(|h| ours(h)).collect();
+        exe.is_some_and(|exe| have == [&hook(exe, arg)])
+    };
+    if there("SubagentStart", "start") && there("SubagentStop", "stop") {
+        return false;
+    }
     for (event, arg) in [("SubagentStart", "start"), ("SubagentStop", "stop")] {
         let mut groups = settings["hooks"][event].as_array().cloned().unwrap_or_default();
         // a group goes only when taking ours out empties it
@@ -494,8 +505,7 @@ fn put_subagent_hooks(settings: &mut Value, exe: Option<&str>) -> bool {
             !(hooks.is_empty() && had > 0)
         });
         if let Some(exe) = exe {
-            // a burst of subagents takes turns on one lock: room to wait
-            groups.push(json!({ "hooks": [{ "type": "command", "command": format!("{exe} subagent {arg}"), "async": true, "timeout": 60 }] }));
+            groups.push(json!({ "hooks": [hook(exe, arg)] }));
         }
         match (groups.is_empty(), settings["hooks"].as_object_mut()) {
             (true, Some(hooks)) => drop(hooks.remove(event)),
@@ -752,7 +762,10 @@ mod tests {
         assert_eq!(settings["hooks"]["SubagentStart"][0]["hooks"][0]["command"], "'/x/herdr-pacer' subagent start");
         assert_eq!(settings["hooks"]["SubagentStop"].as_array().unwrap().len(), 4);
         assert_eq!(settings["hooks"]["SubagentStop"][3]["hooks"][0]["async"], true);
-        assert!(!put_subagent_hooks(&mut settings, Some("'/x/herdr-pacer'")), "installed once");
+        settings["hooks"]["SubagentStart"].as_array_mut().unwrap().push(mine.clone());
+        let as_is = settings.clone();
+        assert!(!put_subagent_hooks(&mut settings, Some("'/x/herdr-pacer'")) && settings == as_is, "installed once, and not moved past another tool's");
+        settings["hooks"]["SubagentStart"].as_array_mut().unwrap().pop();
         assert!(put_subagent_hooks(&mut settings, Some("'/y/herdr-pacer'")), "a new build replaces ours");
         assert_eq!(settings["hooks"]["SubagentStart"].as_array().unwrap().len(), 1);
         assert!(put_subagent_hooks(&mut settings, None));
