@@ -75,7 +75,7 @@ fn main() {
         Some("subagents") if args.get(1).map(String::as_str) == Some("toggle") => tree::toggle_subagents().unwrap_or_else(fail),
         Some("subview") => subview::run().unwrap_or_else(fail),
         Some("subagent") => tree::subagent(args.get(1).map_or("", String::as_str)).unwrap_or_else(fail),
-        Some("fetch") => usage::fetch(true),
+        Some("fetch") => usage::fetch(args.get(1).map(String::as_str) != Some("due")),
         Some("setup") => setup::run().unwrap_or_else(fail),
         Some("update") => match upgrade::update() {
             Ok(out) => println!("{out}"),

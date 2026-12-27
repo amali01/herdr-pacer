@@ -71,7 +71,7 @@ pub fn run(key: &str) {
     if usage::cache_age() >= usage::refresh_seconds() && !usage::fetching() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe)
-                .arg("fetch")
+                .args(["fetch", "due"])
                 .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

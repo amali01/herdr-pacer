@@ -271,14 +271,15 @@ pub fn sync() -> herdr::Result<()> {
     let mut places = layout(&nodes);
     let names = root_names(&nodes, &places);
     // the view follows the order setting both ways, and the subagents toggle
-    if std::fs::read_to_string(view_file()).ok() != Some(mode_text(view_mode())) {
+    let mode = view_mode();
+    if std::fs::read_to_string(view_file()).ok() != Some(mode_text(mode)) {
         let _ = view();
     }
-    if priority() {
+    if mode.0 {
         // Herdr orders by attention, not by the tree: no branches to mislead
         places.iter_mut().for_each(|p| *p = Place { key: std::mem::take(&mut p.key), ..Place::default() });
     }
-    let mut failed = None;
+    let (mut failed, mut sheet) = (None, None);
     let plain = crate::settings::load().plain_account;
     for ((want, node), a) in draw(&nodes, &places, names, plain).into_iter().zip(&nodes).zip(&agents) {
         let changed: Map<String, Value> = want.into_iter().filter(|(k, v)| &a["tokens"][k] != v).collect();
@@ -290,7 +291,9 @@ pub fn sync() -> herdr::Result<()> {
             failed = Some(e);
         } else if changed.contains_key("pacer_lines") {
             // the room the usage rows have changed: a bar may fit, or not
-            crate::context::redraw(&node.pane, a["agent"].as_str().unwrap_or_default());
+            let mut has = (*a).clone();
+            has["tokens"]["pacer_lines"] = changed["pacer_lines"].clone();
+            sheet.get_or_insert_with(|| crate::context::Sheet::new(crate::usage::load())).redraw(&node.pane, a["agent"].as_str().unwrap_or_default(), &has);
         }
     }
     failed.map_or(Ok(()), Err)

@@ -38,7 +38,10 @@ new — Claude reports itself from its status line, and for Codex and OpenCode
 Herdr pokes us on `pane.agent_status_changed`, which is exactly when a turn
 ends. The 5h and weekly numbers are fetched on demand, cached, and refreshed
 every minute while a dock or the popup is open. Every dock and the popup share
-one cache, so a dock per tab still costs one fetch a minute.
+one cache, so a dock per tab still costs one fetch a minute. Codex and OpenCode
+are asked through their own CLI, which is slow to start: after an agent of theirs
+ends a turn, when a window starts over, and every ten minutes otherwise, or when
+you press `⟳`.
 
 ### The sidebar rows
 
@@ -330,7 +333,7 @@ anyone can list. The OpenCode database is opened read-only.
 |---|---|---|
 | `HERDR_PACER_CTX_CELLS` | `10` | Width of a sidebar bar, in cells, when each metric has its own row |
 | `HERDR_PACER_BAR_CELLS` | `20` | Width of the bars in the popup (docks fit theirs to the pane) |
-| `HERDR_PACER_CTX_TTL_MS` | `300000` status line, 6h sweeps | How long a session's bar outlives its last refresh |
+| `HERDR_PACER_CTX_TTL_MS` | `21600000` (6h) | How long a session's bar outlives its last refresh |
 | `HERDR_PACER_EVENT_SETTLE` | `1.5` | Seconds to let a TUI repaint before reading it |
 | `HERDR_PACER_OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | OpenCode's database |
 | `HERDR_PACER_OPENCODE_MODELS` | `~/.cache/opencode/models.json` | Where context limits come from |

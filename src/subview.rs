@@ -52,7 +52,7 @@ pub fn run() -> Result<(), String> {
                 }
                 let pct = context(&entry, summary["model"].as_str().unwrap_or_default());
                 if pct.is_some() && pct != shown {
-                    let _ = crate::context::report(&me, pct, crate::context::ttl());
+                    crate::context::report(&me, pct, None, None);
                     shown = pct;
                 }
                 line.clear();

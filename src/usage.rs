@@ -326,13 +326,22 @@ fn detached(bin: &Path) -> Command {
     command
 }
 
+/// Codex's plugins stay out of it: loading them is most of its start, and asks
+/// GitHub for each. A Codex that does not know the setting will not start with it.
 fn codex() -> Vec<Row> {
+    let rows = ask_codex(&["-c", "features.plugins=false"]);
+    if rows.iter().any(|r| r.error.is_some()) { ask_codex(&[]) } else { rows }
+}
+
+fn ask_codex(settings: &[&str]) -> Vec<Row> {
     const KEY: &str = "openai-codex";
     let Some(bin) = on_path(&env_or(&["HERDR_USAGE_CODEX_BIN", "HERDR_PACER_CODEX_BIN"], "codex")) else {
         return vec![];
     };
     let child = detached(&bin)
-        .args(["-s", "read-only", "-a", "never", "app-server"])
+        .args(["-s", "read-only", "-a", "never"])
+        .args(settings)
+        .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();
@@ -739,8 +748,45 @@ pub fn state_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HERDR_PLUGIN_STATE_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(|| xdg("XDG_STATE_HOME", ".local/state").join("herdr/plugins/herdr-pacer"));
-    let _ = fs::create_dir_all(&dir);
+    static MADE: std::sync::Once = std::sync::Once::new();
+    MADE.call_once(|| drop(fs::create_dir_all(&dir)));
     dir
+}
+
+/// Whether it is `seconds` since `mark` was last called for `name`.
+pub fn due(name: &str, seconds: i64) -> bool {
+    now() - mtime(&state_dir().join(name)) >= seconds
+}
+
+pub fn mark(name: &str) {
+    let _ = fs::write(state_dir().join(name), "");
+}
+
+/// How long a reading of a provider's own CLI holds, in seconds. Starting one
+/// costs more than all the rest here, and its numbers move with its use.
+const CLI_HOLDS: i64 = 600;
+
+fn read_mark(state: &Path, key: &str) -> PathBuf {
+    state.join(format!("{key}-read"))
+}
+
+/// An agent ended a turn: its provider is read at the next fetch.
+pub fn used(key: &str) {
+    let _ = fs::remove_file(read_mark(&state_dir(), key));
+}
+
+/// A provider's rows as last read, while that holds and no window has started
+/// over since; else, or when asked to, as `read` has them now.
+fn held(state: &Path, key: &str, last: &[Row], force: bool, read: fn() -> Vec<Row>) -> Vec<Row> {
+    let mark = read_mark(state, key);
+    let at = mtime(&mark);
+    let kept: Vec<Row> = last.iter().filter(|r| r.provider == key).cloned().collect();
+    let over = kept.iter().filter_map(|r| r.resets).any(|r| at < r && r <= now());
+    if !force && !over && now() - at < CLI_HOLDS {
+        return kept;
+    }
+    let _ = fs::write(mark, "");
+    read()
 }
 
 pub fn cache_path() -> PathBuf {
@@ -790,7 +836,8 @@ pub fn fetch(force: bool) {
     }
     let state = state_dir();
     let Some(lock) = lock("usage.lock", false) else { return };
-    let rows: Vec<Row> = [codex(), claude(&state), opencode_go()].concat();
+    let last = load();
+    let rows = [held(&state, "openai-codex", &last, force, codex), claude(&state), held(&state, "opencode-go", &last, force, opencode_go)].concat();
     let json: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -963,6 +1010,27 @@ mod tests {
         assert_eq!(epoch(&json!("2026-09-23T10:30:00.123+02:00")), Some(1790152200));
         assert_eq!(epoch(&json!(0)), None);
         assert_eq!(epoch(&json!("soon")), None);
+    }
+
+    #[test]
+    fn a_reading_holds_until_the_provider_was_used_or_a_window_started_over() {
+        let read = || vec![Row::window("held-test", "", "5h".into(), 7.0, None)];
+        let state = std::env::temp_dir().join(format!("herdr-pacer-held-{}", std::process::id()));
+        fs::create_dir_all(&state).unwrap();
+        let file = read_mark(&state, "held-test");
+        let pct = |last: &[Row], force| held(&state, "held-test", last, force, read)[0].pct;
+        let row = |resets| Row::window("held-test", "", "5h".into(), 50.0, resets);
+        assert_eq!(pct(&[row(None)], false), 7, "never read");
+        assert_eq!(pct(&[row(Some(now() + 60))], false), 50, "just read");
+        assert_eq!(pct(&[row(None)], true), 7, "asked for");
+        let ago = |s| File::options().append(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(s)).unwrap();
+        ago(100);
+        assert_eq!(pct(&[row(Some(now() - 30))], false), 7, "a window started over");
+        ago(100);
+        assert_eq!(pct(&[row(Some(now() - 300))], false), 50, "one that had before it was read says nothing");
+        ago(CLI_HOLDS as u64 + 1);
+        assert_eq!(pct(&[row(None)], false), 7, "too old");
+        let _ = fs::remove_dir_all(&state);
     }
 
     #[test]

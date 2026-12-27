@@ -127,7 +127,7 @@ pub fn rows_toml(s: &Settings, palette: &crate::theme::Palette) -> String {
 // ── reporting ──
 
 /// How long a bar outlives its last report, in milliseconds: six hours.
-pub fn ttl() -> u64 {
+fn ttl() -> u64 {
     env_u64("HERDR_PACER_CTX_TTL_MS", 21_600_000)
 }
 
@@ -150,8 +150,7 @@ fn remember(pane: &str, pct: Option<u32>) {
     let _ = std::fs::write(&path, Value::Object(all).to_string());
 }
 
-fn recalled(pane: &str) -> Option<u32> {
-    let all: Value = serde_json::from_str(&std::fs::read_to_string(ctx_cache()).ok()?).ok()?;
+fn recalled(all: &Value, pane: &str) -> Option<u32> {
     (all[pane]["at"].as_i64()? > usage::now() - 6 * 3600).then(|| all[pane]["pct"].as_u64())?.map(|p| p as u32)
 }
 
@@ -177,24 +176,6 @@ fn set_pane_account(pane: &str, account: &str) {
     }
 }
 
-/// This pane's context bar, as the settings want it (cleared when off).
-pub fn report(pane: &str, pct: Option<u32>, ttl_ms: u64) -> herdr::Result<()> {
-    remember(pane, pct);
-    let s = settings::load();
-    if s.one_line {
-        return Ok(()); // report_usage draws the line, from what is remembered
-    }
-    let pct = pct.filter(|_| s.metrics[0]);
-    herdr::report_tokens(pane, Value::Object(tokens(0, pct, &s, &tree_lines(pane), crate::tree::width())), pct.map(|_| ttl_ms))
-}
-
-/// The agent tree's lines at the head of a pane's usage rows, as tree.rs
-/// reports them; none at a root with nothing under it.
-fn tree_lines(pane: &str) -> String {
-    let v = call("pane.get", json!({ "pane_id": pane })).unwrap_or_default();
-    v["pane"]["tokens"]["pacer_lines"].as_str().unwrap_or_default().to_string()
-}
-
 fn provider(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("claude"),
@@ -211,26 +192,67 @@ fn pane_agent(rows: &[usage::Row], agent: &str, account: &str) -> Option<usage::
     usage::agents(rows).into_iter().find(|a| a.key == key && a.account == account)
 }
 
-/// This pane's 5h and weekly bars, from the usage cache for its agent's account.
-pub fn report_usage(pane: &str, agent: &str, account: &str, s: &Settings, rows: &[usage::Row], lines: &str) -> herdr::Result<()> {
-    let found = pane_agent(rows, agent, account);
-    let mut map = Map::new();
-    let five = found.as_ref().and_then(|a| a.five.as_ref()).map(|w| w.pct).filter(|_| s.metrics[1]);
-    let week = found.as_ref().and_then(|a| a.week.as_ref()).map(|w| w.pct).filter(|_| s.metrics[2]);
-    if s.one_line {
-        // reported after the context bar, whose number it reads back
-        map = line_tokens(lines, [recalled(pane).filter(|_| s.metrics[0]), five, week], s);
-    } else {
-        let width = crate::tree::width();
-        map.extend(tokens(1, five, s, lines, width));
-        map.extend(tokens(2, week, s, lines, width));
+/// What every pane's bars are drawn from, read once however many are drawn.
+pub struct Sheet {
+    s: Settings,
+    rows: Vec<usage::Row>,
+    width: usize,
+    contexts: Value,
+}
+
+impl Sheet {
+    pub fn new(rows: Vec<usage::Row>) -> Sheet {
+        let contexts = std::fs::read_to_string(ctx_cache()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Sheet { s: settings::load(), rows, width: crate::tree::width(), contexts }
     }
-    let mut params = json!({ "tokens": map });
-    match account_label(agent, account, found.as_ref()) {
-        Some(label) => params["display_agent"] = json!(label),
-        None => params["clear_display_agent"] = json!(true),
+
+    /// A pane's bars: its context, and the 5h and weekly windows of its agent's
+    /// account. `has` is the pane as Herdr last gave it; bars it shows already
+    /// are sent again only to `renew` them, since they expire.
+    fn draw(&self, pane: &str, agent: &str, account: &str, has: &Value, renew: bool) -> herdr::Result<()> {
+        let s = &self.s;
+        let found = pane_agent(&self.rows, agent, account);
+        let pct = |w: Option<&Option<usage::Row>>| w.and_then(Option::as_ref).map(|w| w.pct);
+        let pcts = [recalled(&self.contexts, pane), pct(found.as_ref().map(|a| &a.five)), pct(found.as_ref().map(|a| &a.week))];
+        let pcts = [0, 1, 2].map(|m| pcts[m].filter(|_| s.metrics[m]));
+        // the agent tree's lines, as tree.rs reports them; none at a root with nothing under it
+        let lines = has["tokens"]["pacer_lines"].as_str().unwrap_or_default();
+        let map: Map<String, Value> = match s.one_line {
+            true => line_tokens(lines, pcts, s),
+            false => (0..3).flat_map(|m| tokens(m, pcts[m], s, lines, self.width)).collect(),
+        };
+        let label = account_label(agent, account, found.as_ref());
+        if !renew && has["display_agent"].as_str() == label.as_deref() && map.iter().all(|(k, v)| &has["tokens"][k] == v) {
+            return Ok(());
+        }
+        let mut params = json!({ "tokens": map });
+        match label {
+            Some(label) => params["display_agent"] = json!(label),
+            None => params["clear_display_agent"] = json!(true),
+        }
+        herdr::report_metadata(pane, params, Some(ttl()))
     }
-    herdr::report_metadata(pane, params, Some(ttl()))
+
+    /// Redraws an agent when the tree's lines leave its bars more or less room.
+    pub fn redraw(&self, pane: &str, agent: &str, has: &Value) {
+        let _ = self.draw(pane, agent, &account_of(pane, agent), has, false);
+    }
+}
+
+/// The account file belongs to the pane's last Claude session, not to a codex
+/// after it.
+fn account_of(pane: &str, agent: &str) -> String {
+    if agent == "claude" { pane_account(pane) } else { String::new() }
+}
+
+/// A Claude pane's bars, with its new context percentage when it has one.
+pub fn report(pane: &str, pct: Option<u32>, account: Option<&str>, rows: Option<Vec<usage::Row>>) {
+    if pct.is_some() {
+        remember(pane, pct);
+    }
+    let Ok(has) = call("pane.get", json!({ "pane_id": pane })) else { return };
+    let account = account.map_or_else(|| pane_account(pane), String::from);
+    let _ = Sheet::new(rows.unwrap_or_else(usage::load)).draw(pane, "claude", &account, &has["pane"], true);
 }
 
 /// The sidebar's agent row names a second account the way the dock does
@@ -242,8 +264,6 @@ fn account_label(agent: &str, account: &str, found: Option<&usage::Agent>) -> Op
 
 /// Redraws every agent's bars: after a fetch, and when the settings change.
 pub fn report_all() {
-    let s = settings::load();
-    let rows = usage::load();
     let Ok(list) = call("agent.list", json!({})) else { return };
     let agents = list["agents"].as_array().cloned().unwrap_or_default();
     let panes: Vec<&str> = agents.iter().filter_map(|a| a["pane_id"].as_str()).collect();
@@ -254,27 +274,15 @@ pub fn report_all() {
             let _ = std::fs::remove_file(file.path());
         }
     }
+    let sheet = Sheet::new(usage::load());
+    let renew = usage::due("bars-renewed", 3600);
+    if renew {
+        usage::mark("bars-renewed");
+    }
     for a in &agents {
         let (Some(pane), Some(agent)) = (a["pane_id"].as_str(), a["agent"].as_str()) else { continue };
-        draw(pane, agent, &s, &rows);
+        let _ = sheet.draw(pane, agent, &account_of(pane, agent), a, renew);
     }
-}
-
-/// Redraws one agent's usage rows when the tree's lines leave them more or
-/// less room: on stock Herdr a bar comes and goes with it.
-pub fn redraw(pane: &str, agent: &str) {
-    draw(pane, agent, &settings::load(), &usage::load());
-}
-
-fn draw(pane: &str, agent: &str, s: &Settings, rows: &[usage::Row]) {
-    // the account file belongs to the pane's last Claude session, not to a codex after it
-    let account = if agent == "claude" { pane_account(pane) } else { String::new() };
-    let lines = tree_lines(pane);
-    if !s.one_line {
-        let ctx = tokens(0, recalled(pane).filter(|_| s.metrics[0]), s, &lines, crate::tree::width());
-        let _ = herdr::report_tokens(pane, Value::Object(ctx), Some(ttl()));
-    }
-    let _ = report_usage(pane, agent, &account, s, rows, &lines);
 }
 
 // ── claude: a pass-through statusLine ──
@@ -311,10 +319,7 @@ pub fn statusline() -> i32 {
     let fresh = usage::claude_from_statusline(&account, &v["rate_limits"]);
     if let Ok(pane) = std::env::var("HERDR_PANE_ID") {
         set_pane_account(&pane, &account);
-        if pct.is_some() {
-            let _ = report(&pane, pct, env_u64("HERDR_PACER_CTX_TTL_MS", 300_000)); // the line refreshes every minute
-        }
-        let _ = report_usage(&pane, "claude", &account, &settings::load(), &fresh.unwrap_or_else(usage::load), &tree_lines(&pane));
+        report(&pane, pct, Some(&account), fresh);
     }
     code
 }
@@ -649,15 +654,18 @@ fn opencode_pct(cwd: &str) -> Option<u32> {
 fn update_pane(pane: &str, agent: Option<&str>) {
     let info = call("pane.get", json!({ "pane_id": pane })).ok();
     let info = info.as_ref().map(|v| &v["pane"]);
-    let agent = agent.map(String::from).or_else(|| info?["agent"].as_str().map(String::from));
-    let pct = match agent.as_deref() {
+    let agent = agent.or_else(|| info?["agent"].as_str());
+    let pct = match agent {
         Some("codex") => codex_pct(pane),
         Some("opencode") => info.and_then(|i| i["foreground_cwd"].as_str().or(i["cwd"].as_str())).and_then(opencode_pct),
         _ => return, // claude reports its own; others have none
     };
-    let _ = report(pane, pct, ttl());
-    usage::fetch(false); // the 5h and weekly bars stay fresh while the dock is hidden
-    let _ = report_usage(pane, agent.as_deref().unwrap_or(""), "", &settings::load(), &usage::load(), &tree_lines(pane));
+    remember(pane, pct);
+    let agent = agent.unwrap_or_default();
+    let _ = Sheet::new(usage::load()).draw(pane, agent, "", info.unwrap_or(&Value::Null), true);
+    // its 5h and weekly windows have moved, dock or no dock
+    provider(agent).into_iter().for_each(usage::used);
+    usage::fetch(false);
 }
 
 /// sweep | pane <id> [agent] | event

@@ -1,10 +1,12 @@
 //! What the tests of the real binary share: a sandbox with a home, config and
 //! state of its own, and a fake Herdr on its socket.
 
+#![allow(dead_code)] // each test file uses its own part
+
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 pub struct Sandbox(PathBuf);
@@ -47,7 +49,11 @@ impl Sandbox {
     }
 
     pub fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_herdr-pacer"))
+        self.run_fed(args, env, "")
+    }
+
+    pub fn run_fed(&self, args: &[&str], env: &[(&str, &str)], stdin: &str) -> (bool, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_herdr-pacer"))
             .args(args)
             .env_clear()
             .env("HOME", &self.0)
@@ -56,8 +62,13 @@ impl Sandbox {
             .env("HERDR_PACER_STATE_DIR", self.path("state"))
             .env("HERDR_SOCKET_PATH", self.path("sock"))
             .envs(env.iter().copied())
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+        let out = child.wait_with_output().unwrap();
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     }
 }
