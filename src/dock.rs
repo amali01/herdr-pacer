@@ -1,10 +1,10 @@
 //! Keeps a usage pane docked along the bottom of every tab.
 //!
 //! Herdr has no pane placement for this, so it is built from stock calls, the
-//! way herdr-sidebar builds its side column: split the bottom-left pane down,
-//! then widen the dock by bouncing each pane beside it through a temporary tab
-//! and splitting it back next to the pane above — pane.move keeps their
-//! processes. Whether it is hidden lives in settings.json.
+//! way herdr-sidebar builds its side column: move the dock in under the
+//! bottom-left pane, then widen it by bouncing each pane beside it through a
+//! temporary tab and splitting it back next to the pane above — pane.move keeps
+//! their processes. Whether it is hidden lives in settings.json.
 
 use crate::herdr::{call, toast, Result};
 use crate::settings;
@@ -69,24 +69,25 @@ fn is_dock(pane: &Value, root: &str) -> bool {
     }
 }
 
-fn bottom_left(panes: &[(String, Rect)], area: Rect) -> Option<String> {
-    panes.iter().find(|(_, r)| r.x == 0 && r.y + r.h == area.h).map(|(id, _)| id.clone())
+fn bottom_left(panes: &[(String, Rect)], area: Rect) -> Option<&(String, Rect)> {
+    panes.iter().find(|(_, r)| r.x == 0 && r.y + r.h == area.h)
 }
 
 fn full_width(panes: &[(String, Rect)], area: Rect, dock: &str) -> bool {
     panes.iter().any(|(id, r)| id == dock && r.w >= area.w)
 }
 
-/// (pane beside the dock, pane above the dock), or None once the dock spans
-/// the tab. Moving the first next to the second widens the dock.
-fn widen_step(panes: &[(String, Rect)], area: Rect, dock: &str) -> Option<(String, String)> {
+/// (pane beside the dock, pane above the dock, the share the second keeps of
+/// their width), or None once the dock spans the tab. Moving the first next to
+/// the second widens the dock.
+fn widen_step(panes: &[(String, Rect)], area: Rect, dock: &str) -> Option<(String, String, f64)> {
     let me = panes.iter().find(|(id, _)| id == dock)?.1;
     if me.w >= area.w {
         return None;
     }
     let beside = panes.iter().find(|(id, r)| id != dock && r.x == me.x + me.w && r.y <= me.y && me.y < r.y + r.h)?;
     let above = panes.iter().find(|(id, r)| id != dock && r.x == me.x && r.y + r.h == me.y)?;
-    Some((beside.0.clone(), above.0.clone()))
+    Some((beside.0.clone(), above.0.clone(), above.1.w as f64 / (above.1.w + beside.1.w) as f64))
 }
 
 /// The share the panes above keep, so the dock gets `rows` rows.
@@ -145,21 +146,30 @@ fn close_docks(tab: &str, keep: Option<&str>) -> Result<()> {
 
 fn open_dock(tab: &str) -> Result<()> {
     let (panes, area) = geometry(tab)?;
-    let Some(target) = bottom_left(&panes, area) else { return Ok(()) };
+    let Some((target, over)) = bottom_left(&panes, area) else { return Ok(()) };
+    // a pane opens at half its neighbor, and a tab full of programs redraws at
+    // that size; a move takes a ratio, so the dock starts in a tab of its own
+    // behind this one and comes in at its height
+    let workspace = tab.split(':').next();
     let opened = call(
         "plugin.pane.open",
-        json!({ "plugin_id": "herdr-pacer", "entrypoint": "dock", "placement": "split",
-                "target_pane_id": target, "direction": "down", "focus": false }),
+        json!({ "plugin_id": "herdr-pacer", "entrypoint": "dock", "placement": "tab", "workspace_id": workspace, "focus": false }),
     )?;
     let dock = opened["plugin_pane"]["pane"]["pane_id"].as_str().unwrap_or_default().to_string();
+    let to = json!({ "type": "tab", "tab_id": tab, "target_pane_id": target, "split": "down", "ratio": dock_ratio(rows(), over.h) });
+    let moved = call("pane.move", json!({ "pane_id": dock, "focus": false, "destination": to }));
+    if !moved.as_ref().is_ok_and(|m| m["move_result"]["changed"] == true) {
+        call("pane.close", json!({ "pane_id": dock }))?; // the tab went meanwhile: no dock left on its own
+        return moved.map(drop);
+    }
     for _ in 0..8 {
         let (panes, area) = geometry(tab)?;
-        let Some((beside, above)) = widen_step(&panes, area, &dock) else { break };
+        let Some((beside, above, share)) = widen_step(&panes, area, &dock) else { break };
         let bounced = call("pane.move", json!({ "pane_id": beside, "destination": { "type": "new_tab" }, "focus": false }))?;
         call(
             "pane.move",
             json!({ "pane_id": bounced["move_result"]["pane"]["pane_id"], "focus": false,
-                    "destination": { "type": "tab", "tab_id": tab, "target_pane_id": above, "split": "right" } }),
+                    "destination": { "type": "tab", "tab_id": tab, "target_pane_id": above, "split": "right", "ratio": share } }),
         )?;
     }
     size(tab)
@@ -281,10 +291,10 @@ mod tests {
     #[test]
     fn widening_a_bottom_dock() {
         let area = Rect { x: 0, y: 0, w: 100, h: 40 };
-        let (left, dock, right) = (pane("l", 0, 0, 50, 35), pane("d", 0, 35, 50, 5), pane("r", 50, 0, 50, 40));
-        assert_eq!(bottom_left(&[right.clone(), left.clone(), dock.clone()], area).as_deref(), Some("d"));
+        let (left, dock, right) = (pane("l", 0, 0, 70, 35), pane("d", 0, 35, 70, 5), pane("r", 70, 0, 30, 40));
+        assert_eq!(bottom_left(&[right.clone(), left.clone(), dock.clone()], area), Some(&dock));
         assert_eq!(bottom_left(&[right.clone(), left.clone()], area), None);
-        assert_eq!(widen_step(&[left.clone(), dock, right], area, "d"), Some(("r".into(), "l".into())));
+        assert_eq!(widen_step(&[left.clone(), dock, right], area, "d"), Some(("r".into(), "l".into(), 0.7)), "the columns keep their widths");
         let wide = pane("d", 0, 35, 100, 5);
         assert_eq!(widen_step(&[left, wide.clone()], area, "d"), None);
         assert!(full_width(&[wide], area, "d"));

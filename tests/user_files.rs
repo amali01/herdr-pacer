@@ -1,9 +1,12 @@
 //! The files setup and the hooks write back, through the real binary, in a
 //! sandbox: a home, config and state of its own, and no Herdr but a fake one.
 
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use toml_edit::DocumentMut;
 
 struct Sandbox(PathBuf);
@@ -22,6 +25,24 @@ impl Sandbox {
         self.0.join(file)
     }
 
+    /// A Herdr that gives each request the answer of `answer`; what it was asked.
+    fn herdr(&self, answer: impl Fn(&Value) -> Value + Send + 'static) -> Arc<Mutex<Vec<Value>>> {
+        let listener = std::os::unix::net::UnixListener::bind(self.path("sock")).unwrap();
+        let asked = Arc::new(Mutex::new(vec![]));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let request: Value = serde_json::from_str(&line).unwrap_or_default();
+                let reply = answer(&request);
+                log.lock().unwrap().push(request);
+                let _ = writeln!(&stream, "{reply}");
+            }
+        });
+        asked
+    }
+
     /// Whether the command succeeded, and what it said.
     fn run(&self, args: &[&str]) -> (bool, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_herdr-pacer"))
@@ -32,6 +53,7 @@ impl Sandbox {
             .env("HERDR_PLUGIN_CONFIG_DIR", self.path("cfg"))
             .env("HERDR_PACER_STATE_DIR", self.path("state"))
             .env("HERDR_SOCKET_PATH", self.path("sock"))
+            .env("HERDR_TAB_ID", "w1:t1")
             .output()
             .unwrap();
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
@@ -129,20 +151,49 @@ fn a_subagents_tab_is_forgotten_only_when_herdr_says_it_is_gone() {
     std::fs::write(&file, "w1:t2").unwrap();
     std::fs::File::options().append(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600)).unwrap();
     // a Herdr that lists nothing, as one starting up might: first it still knows the tab, then it does not
-    let listener = std::os::unix::net::UnixListener::bind(sandbox.path("sock")).unwrap();
-    let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gone = Arc::new(AtomicBool::new(false));
     let says_gone = gone.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut line = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut line);
-            let missing = line.contains("tab.get") && says_gone.load(std::sync::atomic::Ordering::SeqCst);
-            let _ = (&stream).write_all(if missing { b"{\"error\":{\"message\":\"tab w1:t2 not found\"}}\n" } else { b"{\"result\":{}}\n" });
-        }
+    sandbox.herdr(move |request| match request["method"] == "tab.get" && says_gone.load(SeqCst) {
+        true => json!({ "error": { "message": "tab w1:t2 not found" } }),
+        false => json!({ "result": {} }),
     });
     assert!(sandbox.run(&["tree", "sync"]).0);
     assert!(file.exists(), "an empty list is no proof");
-    gone.store(true, std::sync::atomic::Ordering::SeqCst);
+    gone.store(true, SeqCst);
     assert!(sandbox.run(&["tree", "sync"]).0);
     assert!(!file.exists());
+}
+
+#[test]
+fn a_dock_comes_in_at_its_height_and_never_stays_behind_alone() {
+    for tab_still_there in [true, false] {
+        let sandbox = Sandbox::new("dock");
+        let docked = AtomicBool::new(false);
+        let asked = sandbox.herdr(move |request| {
+            let pane = |id: &str, y: i64, h: i64| json!({ "pane_id": id, "rect": { "x": 0, "y": y, "width": 100, "height": h } });
+            let result = match request["method"].as_str().unwrap_or_default() {
+                "layout.export" => json!({ "layout": { "focused_pane_id": "w1:p1", "root": { "type": "pane", "pane_id": "w1:p1" } } }),
+                "pane.layout" => json!({ "layout": {
+                    "area": { "x": 0, "y": 0, "width": 100, "height": 40 },
+                    "panes": if docked.load(SeqCst) { json!([pane("w1:p1", 0, 35), pane("w1:p2", 35, 5)]) } else { json!([pane("w1:p1", 0, 40)]) } } }),
+                "plugin.pane.open" => json!({ "plugin_pane": { "pane": { "pane_id": "w1:p2" } } }),
+                "pane.move" if tab_still_there => {
+                    docked.store(true, SeqCst);
+                    json!({ "move_result": { "changed": true } })
+                }
+                "pane.move" => return json!({ "error": { "message": "tab w1:t1 not found" } }),
+                _ => json!({}),
+            };
+            json!({ "result": result })
+        });
+        assert_eq!(sandbox.run(&["ensure"]).0, tab_still_there);
+        let asked = asked.lock().unwrap();
+        let of = |method: &str| asked.iter().filter(|r| r["method"] == method).map(|r| r["params"].clone()).collect::<Vec<_>>();
+        let opened = of("plugin.pane.open");
+        // "split" would open it at half the tab, for every program there to redraw at
+        assert_eq!((opened.len(), &opened[0]["placement"], &opened[0]["workspace_id"]), (1, &json!("tab"), &json!("w1")));
+        let to = &of("pane.move")[0]["destination"];
+        assert_eq!((&to["target_pane_id"], &to["split"], &to["ratio"]), (&json!("w1:p1"), &json!("down"), &json!(0.875)));
+        assert_eq!(of("pane.close"), if tab_still_there { vec![] } else { vec![json!({ "pane_id": "w1:p2" })] });
+    }
 }
