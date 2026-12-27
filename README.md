@@ -270,8 +270,8 @@ runs migrates the rest by itself, once: it rewraps the Claude statusLine, brings
 the sidebar rows and keys in `config.toml` up to date, and restarts the docks.
 There is no need to run `setup` again.
 
-- Coming from 0.8 or older, run the install command again, then `setup`. Set the
-  bar sizes again in the settings, and take any `herdr-pacer.dock-collapse` or
+- Coming from 0.8 or older, run the install command again, then `setup`,
+  and take any `herdr-pacer.dock-collapse` or
   `herdr-pacer.open` key you no longer want out of `config.toml`.
 - If you linked a checkout (`herdr plugin link`), Herdr will not install over
   it: `herdr plugin unlink herdr-pacer` first, or pull and

@@ -94,9 +94,10 @@ fn flags<const N: usize>(v: &Value, keys: [&str; N], default: [bool; N]) -> [boo
     out
 }
 
-/// A section's size.
+/// A section's size; saved as "size", or "dots" by 0.8 and before, which stays
+/// in the file until a setting is changed.
 fn size(v: &Value, default: u8) -> u8 {
-    v["size"].as_u64().map_or(default, |d| d.clamp(1, 3) as u8)
+    v["size"].as_u64().or(v["dots"].as_u64()).map_or(default, |d| d.clamp(1, 3) as u8)
 }
 
 fn style(v: &Value, default: Style) -> Style {
@@ -153,8 +154,9 @@ pub fn load() -> Settings {
         plain_account: v["sidebar"]["account"] == "plain",
         tab_agents: flags(&v["tabbar"]["agents"], AGENTS.map(|a| a.0), d.tab_agents),
         tab_windows: flags(&v["tabbar"]["windows"], WINDOWS.map(|w| w.0), d.tab_windows),
-        tab_style: match v["tabbar"]["style"].as_str() {
-            Some("numbers") => None,
+        // 0.8 saved the numbers alone as zero dots
+        tab_style: match (v["tabbar"]["style"].as_str(), v["tabbar"]["dots"].as_u64()) {
+            (Some("numbers"), _) | (None, Some(0)) => None,
             _ => Some(style(&v["tabbar"], Style::Dots)),
         },
         tab_size: size(&v["tabbar"], d.tab_size),
@@ -188,7 +190,11 @@ fn object<const N: usize>(keys: [&str; N], values: [bool; N]) -> Value {
     Value::Object(keys.iter().zip(values).map(|(k, v)| (k.to_string(), json!(v))).collect())
 }
 
+/// Not over a file that does not parse: it reads as the defaults, and what the
+/// user wrote in it by hand would go.
 pub fn save(s: &Settings) -> Result<(), String> {
+    let old = crate::context::read_or(&path(), "{}")?;
+    serde_json::from_str::<Value>(&old).map_err(|e| format!("{}: {e}; not saved over it", path().display()))?;
     let mut v = json!({
         "hidden": s.hidden,
         "order": s.agents_in_order().map(|a| a.0),
@@ -261,6 +267,10 @@ mod tests {
         assert_eq!(load(), s);
         fs::write(path(), r#"{"dock": {"size": 9}}"#).unwrap();
         assert_eq!((load().dock_size, load().windows), (3, Settings::default().windows));
+        // what 0.8 saved: sizes as "dots", the tab bar's numbers as zero dots
+        fs::write(path(), r#"{"sidebar": {"dots": 1}, "tabbar": {"dots": 0}}"#).unwrap();
+        let old = load();
+        assert_eq!((old.sidebar_style, old.sidebar_size, old.tab_style), (Some(Style::Dots), 1, None));
         fs::write(path(), r#"{"sidebar": {"style": "numbers"}}"#).unwrap();
         assert_eq!(load().sidebar_style, None, "numbers: the percentages alone");
         save(&load()).unwrap();
