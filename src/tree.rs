@@ -230,7 +230,8 @@ pub fn sync() -> herdr::Result<()> {
     let text = |a: &Value, k: &str| a[k].as_str().filter(|s| !s.is_empty()).map(String::from);
     let agents = list("agent.list", "agents")?;
     // a workspace in a git repo names it, worktrees the main one; others go by their label
-    let repos: HashMap<String, (String, String)> = list("workspace.list", "workspaces")?
+    let workspaces = list("workspace.list", "workspaces")?;
+    let repos: HashMap<String, (String, String)> = workspaces
         .iter()
         .filter_map(|w| {
             let tree = &w["worktree"];
@@ -258,7 +259,7 @@ pub fn sync() -> herdr::Result<()> {
             }
         })
         .collect();
-    forget_closed(&nodes);
+    forget_closed(&nodes, &workspaces);
     // subagents hidden: Herdr's view leaves them out, the tree draws without them
     let mut listed: Vec<(Node, &Value)> = nodes.into_iter().zip(&agents).collect();
     if subagents_hidden() {
@@ -451,14 +452,22 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 
-/// A closed pane's list goes with it; a minute's grace, for a pane Herdr has
-/// not listed as an agent yet when its first subagent starts.
-fn forget_closed(nodes: &[Node]) {
+/// Whether a state file is a pane's list or a workspace's subagents tab, and
+/// the pane or the workspace is gone.
+fn orphaned(file: &str, nodes: &[Node], workspaces: &[Value]) -> bool {
+    match (file.strip_prefix("subagents-tab-"), file.strip_prefix("subagents-").and_then(|n| n.strip_suffix(".json"))) {
+        (Some(id), _) => !workspaces.iter().any(|w| w["workspace_id"] == id),
+        (_, Some(pane)) => !nodes.iter().any(|n| n.pane == pane),
+        _ => false,
+    }
+}
+
+/// Deletes the orphaned files; a minute's grace, for a pane Herdr has not
+/// listed as an agent yet when its first subagent starts.
+fn forget_closed(nodes: &[Node], workspaces: &[Value]) {
     for file in std::fs::read_dir(crate::usage::state_dir()).into_iter().flatten().flatten() {
-        let name = file.file_name().to_string_lossy().into_owned();
-        let pane = name.strip_prefix("subagents-").and_then(|n| n.strip_suffix(".json"));
         let settled = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60));
-        if settled && pane.is_some_and(|p| !nodes.iter().any(|n| n.pane == p)) {
+        if settled && orphaned(&file.file_name().to_string_lossy(), nodes, workspaces) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -669,6 +678,16 @@ mod tests {
         note(&mut subs, "early", None, 2000);
         note(&mut subs, "later", Some("Plan"), 2000 + STOP_TTL);
         assert_eq!(subs.keys().collect::<Vec<_>>(), ["later"], "an unmatched stop is not kept for long");
+    }
+
+    #[test]
+    fn only_files_of_closed_panes_and_workspaces_are_orphaned() {
+        let (nodes, workspaces) = ([node("w1:p1", "a", None)], [json!({ "workspace_id": "w1" })]);
+        let gone: Vec<_> = ["subagents-w1:p1.json", "subagents-w1:p2.json", "subagents-tab-w1", "subagents-tab-w2", "subagents-hidden", "subagents.lock"]
+            .into_iter()
+            .filter(|f| orphaned(f, &nodes, &workspaces))
+            .collect();
+        assert_eq!(gone, ["subagents-w1:p2.json", "subagents-tab-w2"]);
     }
 
     #[test]
