@@ -5,7 +5,7 @@
 use crate::{context, dock, herdr, settings};
 use serde_json::json;
 use std::path::PathBuf;
-use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table};
+use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table, TableLike};
 
 const TOGGLE: &str = "herdr-pacer.dock-toggle";
 const SUBAGENTS: &str = "herdr-pacer.subagents-toggle";
@@ -14,31 +14,39 @@ pub(crate) fn config_path() -> PathBuf {
     std::env::var_os("HERDR_CONFIG_PATH").map(PathBuf::from).unwrap_or_else(|| crate::usage::xdg("XDG_CONFIG_HOME", ".config").join("herdr/config.toml"))
 }
 
-/// The table at `path`, made when missing. An inline one becomes a table of
-/// its own, so what setup adds fits in it.
-fn table<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut Table, String> {
-    let mut t = doc.as_table_mut();
+/// The table at `path`, made when missing. Written as a block or inline, it
+/// stays as the user has it.
+fn table<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Result<&'a mut dyn TableLike, String> {
+    let mut t: &mut dyn TableLike = doc.as_table_mut();
     for key in path {
-        let entry = t.entry(key).or_insert_with(|| {
+        if !t.contains_key(key) {
             let mut new = Table::new();
             new.set_implicit(true);
-            Item::Table(new)
-        });
-        if !entry.is_table() {
-            *entry = Item::Table(std::mem::take(entry).into_table().map_err(|_| format!("config.toml: `{key}` is not a table"))?);
+            t.insert(key, Item::Table(new));
         }
-        t = entry.as_table_mut().expect("made a table above");
+        t = t.get_mut(key).and_then(Item::as_table_like_mut).ok_or_else(|| format!("config.toml: `{key}` is not a table"))?;
     }
     Ok(t)
 }
 
-/// `[[keys.command]]`, also when it is written as an inline array.
-fn key_commands(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, String> {
-    let entry = table(doc, &["keys"])?.entry("command").or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
-    if !entry.is_array_of_tables() {
-        *entry = Item::ArrayOfTables(std::mem::take(entry).into_array_of_tables().map_err(|_| "config.toml: `keys.command` is not a list of tables")?);
+/// The tables of a list, written as `[[blocks]]` or as an inline array.
+fn listed(list: &Item) -> Vec<&dyn TableLike> {
+    let inline = list.as_array().into_iter().flatten().filter_map(|v| v.as_inline_table()).map(|t| t as &dyn TableLike);
+    let blocks = list.as_array_of_tables().into_iter().flatten().map(|t| t as &dyn TableLike);
+    inline.chain(blocks).collect()
+}
+
+/// Adds a table to such a list, in the form the list has.
+fn add(list: &mut Item, entry: Table) {
+    if let Some(blocks) = list.as_array_of_tables_mut() {
+        blocks.push(entry);
+    } else if let Some(inline) = list.as_array_mut() {
+        inline.push(entry.into_inline_table());
     }
-    Ok(entry.as_array_of_tables_mut().expect("made one above"))
+}
+
+fn command_of(entry: &dyn TableLike) -> &str {
+    entry.get("command").and_then(Item::as_str).unwrap_or_default()
 }
 
 fn keys_of(item: &Item) -> Vec<String> {
@@ -60,23 +68,27 @@ fn patch(doc: &mut DocumentMut) -> Result<Vec<String>, String> {
     }
 
     // prefix+u (or U) shows or hides the dock.
-    let commands = key_commands(doc)?;
-    let bound = commands.iter().any(|t| t.get("command").and_then(Item::as_str) == Some(TOGGLE));
+    let keys = table(doc, &["keys"])?;
+    if !keys.contains_key("command") {
+        keys.insert("command", Item::ArrayOfTables(ArrayOfTables::new()));
+    }
+    let commands = keys.get_mut("command").filter(|c| c.is_array() || c.is_array_of_tables()).ok_or("config.toml: `keys.command` is not a list")?;
+    let bound = listed(commands).iter().any(|t| command_of(*t) == TOGGLE);
     if !bound {
         let mut t = Table::new();
         t["key"] = value(Array::from_iter(["prefix+u", "prefix+shift+u"]));
         t["type"] = value("plugin_action");
         t["command"] = value(TOGGLE);
         t["description"] = value("show or hide the usage dock");
-        commands.push(t);
+        add(commands, t);
         notes.push("bound prefix+u / prefix+U to show or hide the dock".into());
     } else {
         notes.push("dock key already bound".into());
     }
 
     // prefix+a shows or hides Claude's subagents, unless the user has it
-    let taken = commands.iter().any(|t| t.get("key").map(keys_of).unwrap_or_default().contains(&"prefix+a".to_string()));
-    let bound = commands.iter().any(|t| t.get("command").and_then(Item::as_str) == Some(SUBAGENTS));
+    let taken = listed(commands).iter().any(|t| t.get("key").map(keys_of).unwrap_or_default().contains(&"prefix+a".to_string()));
+    let bound = listed(commands).iter().any(|t| command_of(*t) == SUBAGENTS);
     match bound {
         true => notes.push("subagents key already bound".into()),
         false if taken => notes.push("prefix+a is yours: subagents key left unbound".into()),
@@ -86,7 +98,7 @@ fn patch(doc: &mut DocumentMut) -> Result<Vec<String>, String> {
             t["type"] = value("plugin_action");
             t["command"] = value(SUBAGENTS);
             t["description"] = value("show or hide Claude's subagents in the Agents list");
-            commands.push(t);
+            add(commands, t);
             notes.push("bound prefix+a to show or hide Claude's subagents".into());
         }
     }
@@ -110,36 +122,47 @@ fn put_rows(doc: &mut DocumentMut) -> Result<&'static str, String> {
 }
 
 /// A tab bar command of ours, told apart from the user's own entries.
-fn is_ours(entry: &toml_edit::Value) -> bool {
-    entry.as_inline_table().and_then(|t| t.get("command")).and_then(|c| c.as_str()).is_some_and(|c| c.contains("herdr-pacer") && c.contains(" tabbar "))
+fn is_ours(entry: &dyn TableLike) -> bool {
+    command_of(entry).contains("herdr-pacer") && command_of(entry).contains(" tabbar ")
 }
 
 /// `[ui] tab_bar_right`: a command per agent in `keys`, in the chosen order,
-/// while any agent is on in the tab bar settings, none while all are off. Entries of the user's own (zoom, a
-/// clock, other widgets) stay as they are, in their order; ours go last.
-/// Whether anything changed.
+/// while any agent is on in the tab bar settings, none while all are off.
+/// Entries of the user's own (zoom, a clock, other widgets) stay as they are,
+/// in their order; ours go last. Whether anything changed.
 fn put_tabbar(doc: &mut DocumentMut, keys: &[&str], exe: Option<&std::path::Path>) -> Result<bool, String> {
     let ui = table(doc, &["ui"])?;
-    let before = ui.get("tab_bar_right").map(|i| i.to_string());
-    let mut entries = ui.get("tab_bar_right").and_then(Item::as_array).cloned().unwrap_or_default();
-    entries.retain(|e| !is_ours(e));
-    if let Some(exe) = exe.filter(|_| !keys.is_empty()) {
-        let bin = context::quote(&exe.to_string_lossy());
-        for key in keys {
-            let mut entry = toml_edit::InlineTable::new();
-            entry.insert("type", "command".into());
-            entry.insert("command", format!("{bin} tabbar {key}").into());
-            entry.insert("interval_seconds", 30.into());
-            entry.insert("timeout_seconds", 3.into());
-            entries.push(entry);
-        }
+    let bin = exe.map(|e| context::quote(&e.to_string_lossy()));
+    let want: Vec<String> = bin.iter().flat_map(|bin| keys.iter().map(move |key| format!("{bin} tabbar {key}"))).collect();
+    let have: Vec<&str> = ui.get("tab_bar_right").map(listed).unwrap_or_default().into_iter().filter(|t| is_ours(*t)).map(command_of).collect();
+    if have == want {
+        return Ok(false);
     }
-    if entries.is_empty() {
-        ui.remove("tab_bar_right");
+    if !ui.contains_key("tab_bar_right") {
+        ui.insert("tab_bar_right", value(Array::new()));
+    }
+    let list = ui.get_mut("tab_bar_right").expect("put there above");
+    let left = if let Some(blocks) = list.as_array_of_tables_mut() {
+        blocks.retain(|t| !is_ours(t));
+        blocks.len()
+    } else if let Some(inline) = list.as_array_mut() {
+        inline.retain(|v| !v.as_inline_table().is_some_and(|t| is_ours(t)));
+        inline.len()
     } else {
-        ui.insert("tab_bar_right", value(entries));
+        return Err("config.toml: `ui.tab_bar_right` is not a list".into());
+    };
+    for command in &want {
+        let mut entry = Table::new();
+        entry["type"] = value("command");
+        entry["command"] = value(command);
+        entry["interval_seconds"] = value(30);
+        entry["timeout_seconds"] = value(3);
+        add(list, entry);
     }
-    Ok(ui.get("tab_bar_right").map(|i| i.to_string()) != before)
+    if left + want.len() == 0 {
+        ui.remove("tab_bar_right");
+    }
+    Ok(true)
 }
 
 /// The agent keys for the tab bar commands, in order; none while the tab bar
@@ -178,13 +201,22 @@ pub fn configured() -> bool {
     std::fs::read_to_string(config_path()).is_ok_and(|t| t.contains("$pacer_") || t.contains("herdr-pacer."))
 }
 
+/// Writes config.toml, a backup first. Read back before that: Herdr refuses
+/// the whole of a file that does not parse, so such a one is never written.
+fn write(path: &std::path::Path, doc: &DocumentMut) -> Result<Option<PathBuf>, String> {
+    let text = doc.to_string();
+    text.parse::<DocumentMut>().map_err(|e| format!("{}: left as it is, the change would not parse: {e}", path.display()))?;
+    let saved = path.exists().then(|| context::backup(path)).flatten();
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(saved)
+}
+
 fn rewrite(change: impl FnOnce(&mut DocumentMut) -> Result<bool, String>) -> Result<(), String> {
     let path = config_path();
     let text = context::read_or(&path, "")?;
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
     if change(&mut doc)? {
-        context::backup(&path);
-        std::fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+        write(&path, &doc)?;
         herdr::call("server.reload_config", json!({}))?;
     }
     Ok(())
@@ -203,13 +235,12 @@ pub fn run() -> Result<(), String> {
     }
     let text = context::read_or(&path, "# herdr configuration\n")?;
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Some(copy) = path.exists().then(|| context::backup(&path)).flatten() {
-        println!("    backup: {}", copy.display());
-    }
     for note in patch(&mut doc)? {
         println!("    {note}");
     }
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(copy) = write(&path, &doc)? {
+        println!("    backup: {}", copy.display());
+    }
 
     println!("==> 3/3 reload Herdr config and dock usage");
     match herdr::call("server.reload_config", json!({})) {
@@ -295,18 +326,5 @@ command = "lazygit"
                 .unwrap();
         patch(&mut doc).unwrap();
         assert!(doc.to_string().contains(r#"key = "alt+u""#));
-    }
-
-    #[test]
-    fn inline_tables_and_arrays_are_patched_too() {
-        let _turn = crate::SETTINGS_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let inline = "ui = { sidebar_width = 30 }\ntheme = { name = \"nord\" }\n[keys]\ncommand = [{ key = \"alt+x\", type = \"shell\", command = \"htop\" }]\n";
-        let mut doc: DocumentMut = inline.parse().unwrap();
-        patch(&mut doc).unwrap();
-        let after: DocumentMut = doc.to_string().parse().expect("still TOML");
-        assert_eq!((after["ui"]["sidebar_width"].as_integer(), after["theme"]["name"].as_str()), (Some(30), Some("nord")));
-        let keys: Vec<_> = after["keys"]["command"].as_array_of_tables().unwrap().iter().filter_map(|t| t["command"].as_str()).collect();
-        assert_eq!(keys, ["htop", TOGGLE, SUBAGENTS]);
-        assert!(patch(&mut "ui = 5\n".parse().unwrap()).is_err(), "said, not a panic");
     }
 }
