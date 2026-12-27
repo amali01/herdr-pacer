@@ -28,12 +28,12 @@ Pacing for the agents [Herdr](https://herdr.dev) runs, in three places:
 
 One number means the same thing wherever it appears: green below 50%, orange
 50-69, yellow 70-89, red from 90 — the thresholds [cc-pacer](https://github.com/amali01/cc-pacer)
-uses, so the two read alike if you run both. Monthly and billing windows are
-deliberately left out; this is about pace.
+uses, so the two read alike if you run both. Billing is left out; this is
+about pace.
 
 ## How it works
 
-Two paths, no polling. Context bars are pushed when a session says something
+Context bars are pushed when a session says something
 new — Claude reports itself from its status line, and for Codex and OpenCode
 Herdr pokes us on `pane.agent_status_changed`, which is exactly when a turn
 ends. The 5h and weekly numbers are fetched on demand, cached, and refreshed
@@ -53,42 +53,21 @@ ctx  58% ⣤⣤⣤⣤⣤⣤⣀⣀⣀⣀      a row each                ᶜᵗˣ5
 wk   49% ⣤⣤⣤⣤⣤⣀⣀⣀⣀⣀
 ```
 
-On one line, stock Herdr gets the numbers alone, their labels in superscript,
-as one token in the color of the fullest window (see the agent tree below).
-With the glue patch the line keeps its bars, shrinking with the number of
-metrics — a full bar for one, a stub for two, the numbers alone for three. With
-a row each, a bar that would not fit after the agent tree's lines shows its
-percentage alone.
-
-Two details made it work:
-
-- **Stock Herdr draws each bar as one token.** Herdr inserts `" · "` between row
-  tokens, which would run straight through the middle of a bar, so the used
-  dots and the rail travel in one token, in one color. On a Herdr built with
-  the optional `herdr-glue.patch`, the rail is its own gray token rendered
-  flush (`glue = true`).
-- **The bar carries its color in its token name.** Herdr's `rules` can recolor a
-  token by value, but only when the value parses as a number — and a bar is
-  braille. So each metric reports exactly one of `pacer_<m>_{ok,warn,hot,crit}`
-  (label, percentage and the used dots) and clears the other three, and
-  `pacer_<m>` is the gray rail; `config.toml` gives each its color. Five tokens a
-  metric keeps all three on one line inside Herdr's limit of 16 a row.
-
-Herdr does not accept unsolicited pull requests (see its `CONTRIBUTING.md`), so
-the patch lives here and is re-applied per release with `./herdr-build.sh`.
+On one line the numbers stand alone, in the color of the fullest window. With a
+row each, a bar that would not fit after the agent tree's lines shows its
+percentage alone. Each bar draws in one color, its filled and empty part alike:
+Herdr puts `" · "` between two tokens of a row, which would run through the
+middle of a bar drawn as two.
 
 ### The usage dock
 
 Herdr gives plugins no room of their own outside the tab, so the dock is an
-ordinary pane that `herdr-pacer ensure` keeps along the bottom with stock API
-calls — no patch. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-sidebar)'s.
+ordinary pane that `herdr-pacer ensure` keeps along the bottom with ordinary API
+calls. The approach is [herdr-sidebar](https://github.com/alexarthurs/herdr-sidebar)'s.
 
-- **Where it goes.** On `tab.created`, `tab.focused` and `workspace.focused`
-  the hook docks the current tab if it has no dock yet: it splits the
-  bottom-left pane down, then widens the dock to the full tab by bouncing each
-  pane beside it through a temporary tab and splitting it back next to the pane
-  above. `pane.move` keeps their processes; the layout around them does change.
-  Your focus stays where it was.
+- **Where it goes.** A tab is docked when it is created or visited. Panes beside
+  the dock pass through a temporary tab while it widens to the full tab; their
+  processes keep running and your focus stays where it was.
 - **Size.** A row per window it shows, a title row, and the pane border. Drag
   the border to resize it; a dock that is already there is only resized again
   when the windows it shows change.
@@ -97,20 +76,9 @@ calls — no patch. The approach is [herdr-sidebar](https://github.com/alexarthu
   then the bar itself (`5h 97%`). When even the numbers do not fit, it shows
   the agents that do and a `+N` for the rest.
 - **Show and hide** apply to every tab: `prefix+u` or `prefix+U`, or `✕` on
-  the dock. Nothing else is bound, so `ctrl+u` still reaches your shell. Hidden
-  means gone, not shrunk. Shown again, it comes back in the current tab and in
+  the dock. Nothing else is bound, so `ctrl+u` still reaches your shell. Shown
+  again, it comes back in the current tab and in
   the others as you visit them.
-- **No scroll, no flicker.** The dock draws on the terminal's alternate screen,
-  which has no scrollback, and paints each frame over the last instead of
-  clearing first. Numbers are fetched in the background into a cache every dock
-  shares, so a dock per tab costs one fetch a minute.
-- **Never mistaken for an agent.** Herdr names a pane's agent from its
-  foreground process group, and fetching Codex usage means running
-  `codex app-server`. The dock starts it in a process group of its own, so the
-  dock never shows up in the agent list as a Codex session.
-- **Restarts.** Herdr restores panes without their command, so a restored dock
-  is a shell that kept its label and the plugin's directory; the hook replaces
-  it with a live one.
 
 The full popup is still there as the `herdr-pacer.open` action.
 
@@ -127,10 +95,6 @@ the segments are drawn by the same binary from the same cache as the dock.
 - **Your own entries stay.** A zoom indicator, a clock or another plugin's
   widget in `tab_bar_right` keeps its place; herdr-pacer's go last, and all of
   them come out again when no agent is on.
-- **Changes show at once.** A settings change reloads Herdr's config, which
-  runs the commands right away rather than at their next interval.
-- **Never waits.** A segment prints from the cache; when that is stale it
-  starts a fetch in the background and shows the numbers it has.
 
 ### The agent tree
 
@@ -164,15 +128,10 @@ runs on through it, the labels in superscript so it fits:
   ᶜᵗˣ28 ⁵ʰ36 ʷᵏ15
 ```
 
-The colors are Herdr's: the circle is the one it draws, in your theme's
-status colors, and the name takes the color Herdr gives agent names. Stock
-Herdr puts ` · ` between any two tokens except after its circle, so a
-branch meets the circle across a dot in the tree's own gray, and the tree's
-lines lead each usage row as a token of their own, so they stay gray
-whatever color the usage takes. A bar that would not fit after them shows
-as its percentage alone. The one-line usage is gray while every window is
-fine and takes the theme's peach, yellow or red as its fullest window gets
-high.
+The colors are Herdr's: the circle is the one it draws, in your theme's status
+colors, the name takes the color Herdr gives agent names, and the tree's lines
+stay gray. The one-line usage is gray while every window is fine and takes the
+theme's peach, yellow or red as its fullest window gets high.
 
 Claude Code's own subagents run inside its process, so Herdr never lists
 them. `claude-hook install` (which `setup` runs) adds Claude's
@@ -215,7 +174,7 @@ Usage dock
 Agent sidebar
   Show       [x] Context  [ ] 5h       [ ] Weekly
   Layout     (•) a row each            ( ) one line
-  Style      (•) Dots   ( ) Bar   ( ) Blocks  ( ) Slants
+  Style      (•) Dots   ( ) Bar   ( ) Blocks  ( ) Slants  ( ) numbers
   Rows       ( ) 1 row    (•) 2 rows   ( ) 3 rows       ⣤⣤⣤⣤⣤⣀⣀⣀ 64%
   Subagents  [ ] own panes
 Tab bar
@@ -236,9 +195,9 @@ result before you close the popup:
 | **Blocks** | Shade — how solid the fill is | `▒▒▒░` light · `▓▓▓░` medium · `███░` solid |
 | **Slants** | Size | `▰▰▰▱` — one size |
 
-The tab bar and the sidebar also offer **numbers**, the percentages alone. Every style draws the
-empty part in a different shape from the filled one, so a bar still reads in the
-tab bar, where Herdr allows no color.
+The tab bar and the sidebar also offer **numbers**, the percentages alone. Every style but
+one-row Dots draws the empty part in a different shape from the filled one, so a
+bar still reads in the tab bar, where Herdr allows no color.
 
 The sidebar's 5h and weekly bars are the account's, so a Claude session
 shows Claude's windows and a Codex session Codex's; they refresh on each agent
@@ -322,14 +281,6 @@ versions left, and restarts the docks. There is no need to run `setup` again.
   it: `herdr plugin unlink herdr-pacer` first, or pull and
   `cargo build --release` in the checkout.
 
-**The sidebar bars work on stock Herdr** and draw in one color. A Herdr built
-with `herdr-glue.patch` (`./herdr-build.sh`) draws the rail in gray. The plugin
-asks the installed Herdr whether it parses `glue` and writes the rows to
-match. When the binary changes, for example when Herdr's self-update swaps a
-patched build for a stock one, the next hook notices and rewrites the rows.
-Stock Herdr would otherwise reject the whole `config.toml` over the unknown
-field.
-
 Or work from a clone, which is also how you'd hack on it:
 
 ```sh
@@ -343,13 +294,13 @@ target/release/herdr-pacer setup
 `setup` is idempotent, backs up every file it touches, and:
 
 1. wraps the Claude Code statusLine with `herdr-pacer statusline`,
-2. checks whether the running Herdr understands `glue`,
-3. adds the sidebar bar rows and the dock key to `config.toml`, and
-4. reloads Herdr and restarts the docks, so they run the new build.
+2. adds the sidebar bar rows, the dock and subagents keys, and the tab bar
+   commands you turned on to `config.toml`, and
+3. reloads Herdr and restarts the docks, so they run the new build.
 
 The wrapper is a pass-through: **whatever already drew your status line keeps
-drawing it**, and the wrapper only reads the context percentage out of the
-payload on its way past. If nothing was there before, it prints nothing and
+drawing it**, and the wrapper only reads the context percentage and the 5h and
+weekly windows out of the payload on its way past. If nothing was there before, it prints nothing and
 no status line is shown. `herdr-pacer claude-hook remove` puts the original
 command back. An install from before the port — the shell scripts — is
 upgraded in place: `setup` rewraps the statusLine around the same inner command.
@@ -363,7 +314,7 @@ upgraded in place: `setup` rewraps the statusLine around the same inner command.
 | Codex context | the composer footer — `pane.read` picks up the `Context N% left` the TUI already prints | nothing |
 | OpenCode context | its SQLite: the last turn's `tokens.total` for the session in that pane's directory, over the model's context limit from opencode's models cache | `sqlite3` |
 | Codex 5h / weekly | `codex app-server` → `account/rateLimits/read` | signed-in `codex` CLI |
-| Claude 5h / weekly, otherwise | `api.anthropic.com/api/oauth/usage`, with each account's own login: `.credentials.json` in its config directory, or the keychain entry Claude Code names after that directory | signed-in Claude Code |
+| Claude 5h / weekly, otherwise | `api.anthropic.com/api/oauth/usage`, with each account's own login: `CLAUDE_CODE_OAUTH_TOKEN` for the default one, `.credentials.json` in its config directory, or the keychain entry Claude Code names after that directory | signed-in Claude Code |
 | OpenCode 5h / weekly | `omp usage --json` | `omp` on `PATH` |
 
 A startup sweep covers sessions that were already running when Herdr started.
@@ -371,35 +322,6 @@ A startup sweep covers sessions that were already running when Herdr started.
 No credential file is written, and the Claude bearer token never leaves the
 process: the request is made in-process, not by a command whose arguments
 anyone can list. The OpenCode database is opened read-only.
-
-## Files
-
-| File | Purpose |
-|---|---|
-| `src/main.rs` | The `herdr-pacer` subcommands |
-| `src/usage.rs` | Provider collectors, the shared cache, the dotted bar, the thresholds |
-| `src/tui.rs` | The dock (`herdr-pacer dock`) and the popup (`herdr-pacer popup`) |
-| `src/dock.rs` | Keeps the dock along the bottom of every tab: `ensure` / `toggle` |
-| `src/context.rs` | Sidebar bars and their `config.toml` rows; the `statusline` wrapper, `claude-hook`, `panes` for Codex and OpenCode |
-| `src/settings.rs` | What the dock and the sidebar show, as `settings.json` |
-| `src/panel.rs` | The settings popup (`herdr-pacer settings`) |
-| `src/tabbar.rs` | The tab bar segments (`herdr-pacer tabbar <agent>`) |
-| `src/tree.rs` | The agent tree: each agent's tree line and the Agents sort (`herdr-pacer tree sync` / `view`) |
-| `src/theme.rs` | The colors of Herdr's built-in themes the sidebar text takes |
-| `src/subview.rs` | A Claude subagent's live view (`herdr-pacer subview`) |
-| `src/setup.rs` | One-command setup |
-| `src/upgrade.rs` | `update` (installs only a newer version) and the once-per-version migration |
-| `claude-statusline.sh` | A shim for statusLines wrapped by the shell-script versions |
-| `src/herdr.rs` | Herdr's socket API |
-| `herdr-glue.patch` | Optional Herdr change: a gray rail flush with the bar |
-| `herdr-build.sh` | Clones Herdr, applies the patch, builds it |
-| `herdr-plugin.toml` | Plugin manifest: build, hooks, actions, the popup, settings and dock panes |
-
-`cargo test` covers the bar and its thickness, the thresholds, reset-time
-parsing, the Codex limits, the dock's layout math and how its strip narrows,
-the sidebar tokens and rows in both layouts, the agent tree, the settings file and popup, the
-statusLine quoting, the `config.toml` migration, and Claude accounts: their
-keychain names, titles, and which windows a session on each one shows.
 
 ## Knobs
 
@@ -413,9 +335,7 @@ keychain names, titles, and which windows a session on each one shows.
 | `HERDR_PACER_OPENCODE_MODELS` | `~/.cache/opencode/models.json` | Where context limits come from |
 | `HERDR_PACER_REFRESH_SECONDS` | `60` | Dock and popup auto-refresh |
 | `HERDR_PACER_CLAUDE_REFRESH` | `300` | Seconds before we fetch Claude usage ourselves |
-| `HERDR_PACER_STATE_DIR` | `$XDG_STATE_HOME/herdr-pacer` | Usage cache location |
-
-Colors live in `config.toml`, not in the reporter — Herdr styles the tokens.
+| `HERDR_PACER_STATE_DIR` | `$XDG_STATE_HOME/herdr/plugins/herdr-pacer` | Where the caches are kept |
 
 ## Credits
 
@@ -425,5 +345,4 @@ Colors live in `config.toml`, not in the reporter — Herdr styles the tokens.
   fetches usage itself, and if cc-pacer is drawing your status line the wrapper
   leaves it drawing it.
 
-MIT, except `herdr-glue.patch`, which is a change to Herdr and carries Herdr's
-Apache-2.0 license.
+MIT
