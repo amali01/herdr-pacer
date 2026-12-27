@@ -18,7 +18,7 @@ use crate::settings::{self, Settings, AGENTS};
 use crate::usage::{self, Agent, Row};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::{cursor, execute, terminal};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 pub const RESET: &str = "\x1b[0m";
@@ -250,7 +250,20 @@ fn fetch_in_background(force: bool) {
     }
 }
 
+/// Ends the process once its terminal is gone. The hangup signal does that,
+/// where it is not ignored; else crossterm reads the end of file for ever, at
+/// a whole core.
+pub fn end_with_terminal() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(5));
+        if !std::io::stdin().is_terminal() {
+            std::process::exit(0);
+        }
+    });
+}
+
 pub fn run(dock: bool) -> std::io::Result<()> {
+    end_with_terminal();
     terminal::enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     if dock {

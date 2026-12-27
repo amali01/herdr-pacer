@@ -270,6 +270,7 @@ fn render(s: &Settings, focus: (usize, usize)) -> String {
 }
 
 pub fn run() -> std::io::Result<()> {
+    crate::tui::end_with_terminal();
     terminal::enable_raw_mode()?;
     let mut out = std::io::stdout();
     execute!(out, terminal::EnterAlternateScreen, cursor::Hide, event::EnableMouseCapture)?;
