@@ -13,6 +13,7 @@
 //! lives on the alternate screen, which has no scrollback — so it neither
 //! blinks on a refresh nor scrolls under the mouse wheel.
 
+use crate::dock::{Fit, Seen};
 use crate::settings::{self, Settings, AGENTS};
 use crate::usage::{self, Agent, Row};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -277,11 +278,14 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
     fetch_in_background(false);
     draw(dock);
     let (mut seen, mut drawn, mut prefs) = (usage::cache_mtime(), usage::now(), settings::stamp());
+    let mut fit = dock.then(Fit::new);
+    let mut look = dock; // at its height and its company
     loop {
         let mut repaint = false;
-        if event::poll(Duration::from_secs(1))? {
+        // a resize comes in a burst: looked at once it is over
+        if event::poll(Duration::from_millis(if look { 100 } else { 1000 }))? {
             match event::read()? {
-                Event::Resize(..) => repaint = true,
+                Event::Resize(..) => (repaint, look) = (true, dock),
                 Event::Key(k) => match k.code {
                     KeyCode::Char('r') | KeyCode::Char('R') => fetch_in_background(true),
                     KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) && !dock => return Ok(()),
@@ -307,6 +311,12 @@ fn run_loop(dock: bool) -> std::io::Result<()> {
                     }
                 }
                 _ => {}
+            }
+        } else if let Some(fit) = fit.as_mut().filter(|_| look) {
+            match fit.settle() {
+                Seen::Busy => {}
+                Seen::Settled => look = false,
+                Seen::Alone => return Ok(()),
             }
         } else {
             fetch_in_background(false);
