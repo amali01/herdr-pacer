@@ -16,9 +16,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         rust: [stable, "1.89"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install ${{ matrix.rust }} --profile minimal --component clippy
       - run: cargo +${{ matrix.rust }} test --locked
+      # what Herdr runs on install and on update
+      - run: cargo +${{ matrix.rust }} build --release --locked
       - if: matrix.rust == 'stable'
         run: cargo +stable clippy --locked --all-targets -- -D warnings
