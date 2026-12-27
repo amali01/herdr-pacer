@@ -518,6 +518,12 @@ fn hook(path: &std::path::Path, action: &str) -> Result<String, String> {
     }
     let text = read_or(path, "{}")?;
     let mut settings: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hooks = &settings["hooks"];
+    let lists = ["SubagentStart", "SubagentStop"].map(|e| &hooks[e]);
+    let known = settings.is_object() && (hooks.is_null() || hooks.is_object()) && lists.iter().all(|l| l.is_null() || l.as_array().is_some_and(|l| l.iter().all(Value::is_object)));
+    if !known {
+        return Err(format!("{}: its hooks are not laid out the way Claude Code writes them; left as it is", path.display()));
+    }
     let current = settings["statusLine"]["command"].as_str().unwrap_or("").to_string();
     let inner = wrapped_inner(&current);
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| e.to_string())?;

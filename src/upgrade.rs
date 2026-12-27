@@ -20,7 +20,7 @@ fn stamp() -> PathBuf {
     usage::state_dir().join("version")
 }
 
-/// What `stamp()` holds once this build has migrated under this Herdr.
+/// What `stamp()` holds once this build has migrated.
 pub fn stamp_now() -> String {
     // the theme too: the rows carry its colors, so a new one rewrites them
     let p = crate::theme::current();
@@ -54,7 +54,7 @@ pub fn migrate(force: bool) {
     let _ = fs::write(stamp(), now);
     if !failed.is_empty() {
         let body = format!("{}\nRun `herdr-pacer setup` once it is fixed.", failed.join("\n"));
-        let _ = crate::herdr::call("notification.show", serde_json::json!({ "title": "herdr-pacer could not finish updating", "body": body }));
+        herdr::toast("herdr-pacer could not finish updating", &body);
     }
 }
 

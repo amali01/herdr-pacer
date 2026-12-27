@@ -16,6 +16,7 @@
 //! The agents are listed in the order the dock, the popup and the tab bar show
 //! them; `<` and `>` (or shift ←→) move the focused one.
 
+use crate::herdr::toast;
 use crate::settings::{self, Settings, AGENTS};
 use crate::tui::{DIM, RAIL, RESET, SUBTLE};
 use crate::usage::{self, Style};
@@ -169,14 +170,14 @@ fn reorder(s: &Settings, what: Setting, step: isize) -> Option<(Settings, usize)
 /// and a toast, when they could not be saved.
 fn commit(before: &Settings, after: &Settings) -> bool {
     if let Err(e) = settings::save(after) {
-        let _ = crate::herdr::call("notification.show", serde_json::json!({ "title": "herdr-pacer settings not saved", "body": e }));
+        toast("herdr-pacer settings not saved", &e);
         return false;
     }
     if before.windows != after.windows {
         let _ = crate::dock::resize_all(); // a row per window
     }
     if before.one_line != after.one_line {
-        let _ = crate::setup::apply_rows();
+        crate::setup::apply_rows().unwrap_or_else(|e| toast("herdr-pacer sidebar rows not changed", &e));
     }
     let sidebar = |s: &Settings| (s.metrics, s.one_line, s.sidebar_style, s.sidebar_size);
     if sidebar(before) != sidebar(after) {
@@ -188,7 +189,7 @@ fn commit(before: &Settings, after: &Settings) -> bool {
     let tab = |s: &Settings| (s.tab_agents, s.tab_windows, s.tab_style, s.tab_size);
     let on = |s: &Settings| s.tab_agents.contains(&true);
     if on(before) != on(after) || (on(after) && before.order != after.order) {
-        let _ = crate::setup::apply_tabbar();
+        crate::setup::apply_tabbar().unwrap_or_else(|e| toast("herdr-pacer tab bar not changed", &e));
     } else if on(after) && tab(before) != tab(after) {
         let _ = crate::herdr::call("server.reload_config", serde_json::json!({}));
     }

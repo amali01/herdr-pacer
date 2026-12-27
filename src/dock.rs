@@ -6,7 +6,7 @@
 //! and splitting it back next to the pane above — pane.move keeps their
 //! processes. Whether it is hidden lives in settings.json.
 
-use crate::herdr::{call, Result};
+use crate::herdr::{call, toast, Result};
 use crate::settings;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -52,6 +52,7 @@ fn rect(v: &Value) -> Rect {
 fn walk(node: &Value) -> Vec<&Value> {
     match node["type"].as_str() {
         Some("pane") => vec![node],
+        None => vec![], // no layout in the reply
         _ => [walk(&node["first"]), walk(&node["second"])].concat(),
     }
 }
@@ -230,7 +231,7 @@ fn ensure(tab: &str) -> Result<()> {
 pub fn toggle() -> Result<()> {
     let _lock = crate::usage::lock("dock.lock", true);
     let hide = !hidden();
-    settings::save(&settings::Settings { hidden: hide, ..settings::load() })?;
+    settings::save(&settings::Settings { hidden: hide, ..settings::load() }).inspect_err(|e| toast("herdr-pacer settings not saved", e))?;
     if !hide {
         return focused_tab()?.map_or(Ok(()), |tab| ensure(&tab));
     }
